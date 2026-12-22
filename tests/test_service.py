@@ -145,3 +145,25 @@ def test_backup_database_wal_safe(tmp_path: Path) -> None:
         assert count == 1
     finally:
         conn.close()
+
+
+def test_get_cashflow_series_weekly_and_monthly() -> None:
+    service.set_budget("2m", "weekly", as_of=date(2026, 12, 22))
+    service.add_transaction("100k", "food", tx_date="2026-12-21")
+    service.add_transaction("500k", "other", tx_date="2026-12-22", tx_type="income")
+
+    weekly = service.get_cashflow_series(as_of=date(2026, 12, 22))
+    assert len(weekly) == 7
+    assert weekly[0].tx_date == "2026-12-21"
+    assert weekly[0].label == "Mon"
+    assert weekly[0].expense_vnd == 100_000
+    assert weekly[0].net_vnd == -100_000
+    assert weekly[1].tx_date == "2026-12-22"
+    assert weekly[1].income_vnd == 500_000
+    assert weekly[1].net_vnd == 500_000
+
+    service.set_budget("5m", "monthly", as_of=date(2026, 12, 22))
+    monthly = service.get_cashflow_series(as_of=date(2026, 12, 22))
+    assert len(monthly) == 31
+    assert monthly[0].label == "1"
+    assert monthly[-1].label == "31"

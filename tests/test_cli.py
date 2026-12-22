@@ -61,3 +61,21 @@ def test_cli_errors_exit_nonzero() -> None:
     res = runner.invoke(app, ["add", "abc", "food"])
     assert res.exit_code == 1
     assert "Error:" in res.output
+
+
+def test_cli_launches_tui_for_bare_command_and_tui_subcommand(monkeypatch) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr("pedri.cli._launch_tui", lambda: calls.append("launched"))
+
+    res_bare = runner.invoke(app, [])
+    assert res_bare.exit_code == 0
+
+    res_sub = runner.invoke(app, ["tui"])
+    assert res_sub.exit_code == 0
+
+    assert calls == ["launched", "launched"]
+
+    res_help = runner.invoke(app, ["--help"])
+    assert res_help.exit_code == 0
+    for cmd in ("tui", "budget", "split", "add", "undo", "status", "export", "backup"):
+        assert cmd in res_help.output

@@ -199,3 +199,13 @@ class PeriodSummary(BaseModel):
     cumulative_saved_vnd: int
     transaction_count: int
     categories: list[CategorySummary]
+
+
+class DailyCashflow(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    tx_date: str
+    label: str
+    income_vnd: int
+    expense_vnd: int
+    net_vnd: int

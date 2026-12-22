@@ -6,7 +6,7 @@ All budget math, category splits, transaction CRUD, Saved sweeps, and backups li
 from __future__ import annotations
 
 import sqlite3
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 
 from pedri.core import periods
@@ -15,6 +15,7 @@ from pedri.core.models import (
     BudgetConfig,
     Category,
     CategorySummary,
+    DailyCashflow,
     PeriodSummary,
     PeriodType,
     SavingsEntry,
@@ -643,6 +644,55 @@ def get_period_summary(
             transaction_count=tx_count,
             categories=cat_summaries,
         )
+
+
+def get_cashflow_series(
+    *,
+    as_of: date | None = None,
+    db_path: Path | str | None = None,
+) -> list[DailyCashflow]:
+    """Return one ``DailyCashflow`` entry per day of the active period."""
+    ref_date = as_of or date.today()
+    with db_session(db_path) as conn:
+        periods.close_completed_periods(conn, as_of=ref_date)
+
+        budget_row = conn.execute("SELECT period_type FROM budget_config WHERE id = 1").fetchone()
+        period_type: PeriodType = budget_row["period_type"] if budget_row is not None else "monthly"
+        bounds = periods.get_period_bounds(period_type, ref_date)
+
+        rows = conn.execute(
+            """
+            SELECT
+                tx_date,
+                COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_vnd ELSE 0 END), 0) AS income_vnd,
+                COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount_vnd ELSE 0 END), 0) AS expense_vnd
+            FROM transactions
+            WHERE tx_date BETWEEN ? AND ?
+            GROUP BY tx_date
+            """,
+            (bounds.start.isoformat(), bounds.end.isoformat()),
+        ).fetchall()
+        totals_by_date = {
+            str(r["tx_date"]): (int(r["income_vnd"]), int(r["expense_vnd"])) for r in rows
+        }
+
+        series: list[DailyCashflow] = []
+        cursor = bounds.start
+        while cursor <= bounds.end:
+            iso = cursor.isoformat()
+            income_vnd, expense_vnd = totals_by_date.get(iso, (0, 0))
+            label = cursor.strftime("%a") if period_type == "weekly" else str(cursor.day)
+            series.append(
+                DailyCashflow(
+                    tx_date=iso,
+                    label=label,
+                    income_vnd=income_vnd,
+                    expense_vnd=expense_vnd,
+                    net_vnd=income_vnd - expense_vnd,
+                )
+            )
+            cursor += timedelta(days=1)
+        return series
 
 
 # ---------------------------------------------------------------------------

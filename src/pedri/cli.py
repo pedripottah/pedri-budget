@@ -16,7 +16,7 @@ from pedri.core.models import format_vnd
 app = typer.Typer(
     name="pedri",
     help="Fast, personal, local-first money manager in VND.",
-    no_args_is_help=True,
+    invoke_without_command=True,
     add_completion=False,
 )
 budget_app = typer.Typer(
@@ -300,6 +300,25 @@ def status_cmd() -> None:
         f"[bold #10b981]{format_vnd(summary.saved_allocated_vnd)}[/bold #10b981]",
     )
     console.print(table)
+
+
+def _launch_tui() -> None:
+    from pedri.tui.app import run_tui
+
+    run_tui()
+
+
+@app.callback(invoke_without_command=True)
+def main_callback(ctx: typer.Context) -> None:
+    """Launch the interactive TUI when no subcommand is given."""
+    if ctx.invoked_subcommand is None:
+        _launch_tui()
+
+
+@app.command("tui")
+def tui_cmd() -> None:
+    """Launch the translucent Textual terminal UI."""
+    _launch_tui()
 
 
 @app.command("export")

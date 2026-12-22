@@ -12,6 +12,8 @@ dependencies = [
     "rich",
     "pydantic",
     "openpyxl",
+    "textual",
+    "textual-plotext",
 ]
 
 [project.optional-dependencies]
@@ -27,6 +29,7 @@ where = ["src"]
 
 [tool.setuptools.package-data]
 "pedri.core" = ["schema.sql"]
+"pedri.tui" = ["styles.tcss"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

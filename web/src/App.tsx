@@ -1,0 +1,315 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type {
+  BudgetConfig,
+  Category,
+  DashboardData,
+  ThemeMode,
+  Transaction,
+} from "./types";
+import {
+  deleteTransaction,
+  downloadExcelExport,
+  fetchBudget,
+  fetchCategories,
+  fetchDashboard,
+  undoLastTransaction,
+} from "./lib/api";
+import { formatSignedVnd, formatVnd } from "./lib/vnd";
+import { TopDock } from "./components/TopDock";
+import { IncomeExpenseChart } from "./components/IncomeExpenseChart";
+import { CashflowChart } from "./components/CashflowChart";
+import { CategoryBudgets } from "./components/CategoryBudgets";
+import { RecentTransactions } from "./components/RecentTransactions";
+import { QuickLogModal } from "./components/QuickLogModal";
+import { BudgetSplitsDrawer } from "./components/BudgetSplitsDrawer";
+import { SavedHistoryModal } from "./components/SavedHistoryModal";
+import { UndoToast } from "./components/UndoToast";
+
+interface ToastState {
+  message: string;
+  canUndo: boolean;
+}
+
+function getInitialTheme(): ThemeMode {
+  const attr = document.documentElement.dataset.theme;
+  if (attr === "light" || attr === "dark") return attr;
+  try {
+    const saved = localStorage.getItem("pedri-theme");
+    if (saved === "light" || saved === "dark") return saved;
+  } catch {
+    // ignore storage errors
+  }
+  return window.matchMedia?.("(prefers-color-scheme: dark)").matches
+    ? "dark"
+    : "light";
+}
+
+export default function App() {
+  const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [dashboard, setDashboard] = useState<DashboardData | null>(null);
+  const [budget, setBudget] = useState<BudgetConfig | null>(null);
+  const [categories, setCategories] = useState<Category[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [loadError, setLoadError] = useState<string | null>(null);
+
+  const [logOpen, setLogOpen] = useState(false);
+  const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [drawerOpen, setDrawerOpen] = useState(false);
+  const [savedOpen, setSavedOpen] = useState(false);
+  const [exporting, setExporting] = useState(false);
+  const [busyTxId, setBusyTxId] = useState<number | null>(null);
+  const [toast, setToast] = useState<ToastState | null>(null);
+  const toastTimerRef = useRef<number | null>(null);
+
+  const showToast = useCallback((message: string, canUndo = false) => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
+    setToast({ message, canUndo });
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4500);
+  }, []);
+
+  const refreshAll = useCallback(async () => {
+    try {
+      const [dashData, budgetRes, catsRes] = await Promise.all([
+        fetchDashboard(),
+        fetchBudget(),
+        fetchCategories(),
+      ]);
+      setDashboard(dashData);
+      setBudget(budgetRes.budget);
+      setCategories(catsRes.categories);
+      setLoadError(null);
+    } catch (err) {
+      setLoadError(
+        err instanceof Error ? err.message : "Could not reach local pedri server."
+      );
+    } finally {
+      setLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void refreshAll();
+  }, [refreshAll]);
+
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    try {
+      localStorage.setItem("pedri-theme", theme);
+    } catch {
+      // ignore storage errors
+    }
+  }, [theme]);
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === "INPUT" ||
+          target.tagName === "TEXTAREA" ||
+          target.tagName === "SELECT" ||
+          target.isContentEditable);
+      if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
+      if (logOpen || drawerOpen || savedOpen) return;
+
+      if (e.key === "a" || e.key === "n") {
+        e.preventDefault();
+        setEditingTx(null);
+        setLogOpen(true);
+      } else if (e.key === "b") {
+        e.preventDefault();
+        setDrawerOpen(true);
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [logOpen, drawerOpen, savedOpen]);
+
+  const handleToggleTheme = () => {
+    setTheme((prev) => (prev === "light" ? "dark" : "light"));
+  };
+
+  const handleOpenCreate = () => {
+    setEditingTx(null);
+    setLogOpen(true);
+  };
+
+  const handleOpenEdit = (tx: Transaction) => {
+    setEditingTx(tx);
+    setLogOpen(true);
+  };
+
+  const handleTxSaved = (tx: Transaction, mode: "create" | "edit") => {
+    void refreshAll();
+    const label = mode === "create" ? "Logged" : "Updated";
+    showToast(
+      `${label} ${formatSignedVnd(tx.amount_vnd, tx.tx_type)} · ${tx.category_name}`,
+      mode === "create"
+    );
+  };
+
+  const handleDeleteTx = async (tx: Transaction) => {
+    setBusyTxId(tx.id);
+    try {
+      await deleteTransaction(tx.id);
+      await refreshAll();
+      showToast(`Deleted ${formatVnd(tx.amount_vnd)} · ${tx.category_name}`, false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Delete failed.", false);
+    } finally {
+      setBusyTxId(null);
+    }
+  };
+
+  const handleUndo = async () => {
+    try {
+      const res = await undoLastTransaction();
+      if (!res.undone) {
+        showToast("Nothing to undo.", false);
+        return;
+      }
+      await refreshAll();
+      showToast(
+        `Undone ${formatVnd(res.undone.amount_vnd)} · ${res.undone.category_name}`,
+        false
+      );
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Undo failed.", false);
+    }
+  };
+
+  const handleExport = async () => {
+    setExporting(true);
+    try {
+      const filename = await downloadExcelExport();
+      showToast(`Exported ${filename}`, false);
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : "Export failed.", false);
+    } finally {
+      setExporting(false);
+    }
+  };
+
+  return (
+    <div className="aero-backdrop">
+      <div className="aero-orb aero-orb-1" aria-hidden="true" />
+      <div className="aero-orb aero-orb-2" aria-hidden="true" />
+      <div className="aero-orb aero-orb-3" aria-hidden="true" />
+
+      <div className="relative z-10 mx-auto flex min-h-screen max-w-[1220px] flex-col gap-5 px-4 py-4 sm:px-6 sm:py-6">
+        {/* Zone 1: Floating Glass Top Dock */}
+        <TopDock
+          data={dashboard}
+          theme={theme}
+          exporting={exporting}
+          onToggleTheme={handleToggleTheme}
+          onOpenLog={handleOpenCreate}
+          onOpenBudget={() => setDrawerOpen(true)}
+          onOpenSaved={() => setSavedOpen(true)}
+          onExport={handleExport}
+        />
+
+        {loading && !dashboard ? (
+          <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
+            <div className="glass-panel h-[320px] animate-pulse" />
+            <div className="glass-panel h-[320px] animate-pulse" />
+          </div>
+        ) : loadError && !dashboard ? (
+          <div className="glass-panel flex flex-col items-center gap-3 p-10 text-center">
+            <p className="text-sm font-semibold" style={{ color: "var(--coral)" }}>
+              {loadError}
+            </p>
+            <button
+              type="button"
+              onClick={() => void refreshAll()}
+              className="aero-btn-primary px-5 py-2 text-sm"
+            >
+              Retry
+            </button>
+          </div>
+        ) : (
+          dashboard && (
+            <main className="flex flex-1 flex-col gap-5">
+              {/* Zone 2: Primary Visual Stage (Emerald vs Coral) */}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <div className="min-w-0 lg:col-span-5">
+                  <IncomeExpenseChart data={dashboard} />
+                </div>
+                <div className="min-w-0 lg:col-span-7">
+                  <CashflowChart
+                    series={dashboard.cashflow_series}
+                    periodType={dashboard.period_type}
+                  />
+                </div>
+              </div>
+
+              {/* Zone 3: Lower Split */}
+              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+                <div className="min-w-0 lg:col-span-6">
+                  <CategoryBudgets
+                    data={dashboard}
+                    onOpenSplits={() => setDrawerOpen(true)}
+                  />
+                </div>
+                <div className="min-w-0 lg:col-span-6">
+                  <RecentTransactions
+                    transactions={dashboard.recent_transactions}
+                    onAdd={handleOpenCreate}
+                    onEdit={handleOpenEdit}
+                    onDelete={handleDeleteTx}
+                    onUndo={() => void handleUndo()}
+                    busyId={busyTxId}
+                  />
+                </div>
+              </div>
+            </main>
+          )
+        )}
+      </div>
+
+      <QuickLogModal
+        open={logOpen}
+        categories={categories}
+        editing={editingTx}
+        onClose={() => {
+          setLogOpen(false);
+          setEditingTx(null);
+        }}
+        onSaved={handleTxSaved}
+      />
+
+      <BudgetSplitsDrawer
+        open={drawerOpen}
+        budget={budget}
+        categories={categories}
+        onClose={() => setDrawerOpen(false)}
+        onUpdated={(msg) => {
+          void refreshAll();
+          if (msg) showToast(msg, false);
+        }}
+      />
+
+      <SavedHistoryModal
+        open={savedOpen}
+        cumulativeSaved={dashboard?.cumulative_saved_vnd ?? 0}
+        projectedSaved={dashboard?.projected_saved_vnd ?? 0}
+        entries={dashboard?.savings_history ?? []}
+        onClose={() => setSavedOpen(false)}
+      />
+
+      {toast && (
+        <UndoToast
+          message={toast.message}
+          canUndo={toast.canUndo}
+          onUndo={() => void handleUndo()}
+          onDismiss={() => setToast(null)}
+        />
+      )}
+    </div>
+  );
+}

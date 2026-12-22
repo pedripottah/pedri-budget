@@ -1,0 +1,542 @@
+@import "tailwindcss";
+
+:root,
+[data-theme="light"] {
+  --font-sans: "Plus Jakarta Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+
+  /* Atmospheric Daylight Aqua Backdrop */
+  --bg-base: #e6f7ff;
+  --bg-mesh:
+    radial-gradient(ellipse 80% 60% at 10% 0%, #d4f4ff 0%, transparent 62%),
+    radial-gradient(ellipse 75% 60% at 92% 10%, #c8f1ec 0%, transparent 60%),
+    radial-gradient(ellipse 70% 55% at 50% 100%, #e4f6ff 0%, transparent 68%),
+    linear-gradient(155deg, #e6f7ff 0%, #d8f4f2 48%, #f2faff 100%);
+  --orb-1: rgba(56, 189, 248, 0.2);
+  --orb-2: rgba(52, 211, 153, 0.16);
+  --orb-3: rgba(125, 211, 252, 0.18);
+
+  /* Glass Surfaces */
+  --glass-bg: rgba(255, 255, 255, 0.58);
+  --glass-bg-elevated: rgba(255, 255, 255, 0.8);
+  --glass-bg-subtle: rgba(255, 255, 255, 0.42);
+  --glass-border: rgba(255, 255, 255, 0.82);
+  --glass-hairline: 0 0 0 1px rgba(14, 116, 144, 0.1);
+  --glass-sheen: inset 0 1px 1px rgba(255, 255, 255, 0.94), inset 0 -1px 2px rgba(14, 165, 233, 0.08);
+  --glass-shadow: 0 14px 36px -10px rgba(12, 74, 110, 0.14), 0 2px 6px rgba(12, 74, 110, 0.06);
+  --glass-shadow-elevated: 0 24px 60px -14px rgba(12, 74, 110, 0.26), 0 4px 14px rgba(12, 74, 110, 0.08);
+
+  /* Typography — WCAG AA >= 4.5:1 on light glass */
+  --text-primary: #0b2538;
+  --text-secondary: #2d4d63;
+  --text-muted: #4b697d;
+
+  /* Crisp Controls (Layer 2 on glass) */
+  --control-bg: rgba(255, 255, 255, 0.82);
+  --control-bg-hover: rgba(255, 255, 255, 0.96);
+  --control-border: rgba(14, 116, 144, 0.16);
+  --control-active-bg: #ffffff;
+  --input-bg: rgba(255, 255, 255, 0.88);
+  --input-border: rgba(14, 116, 144, 0.22);
+  --row-hover: rgba(14, 165, 233, 0.08);
+  --divider: rgba(14, 116, 144, 0.12);
+
+  /* Semantic Money Colors */
+  --emerald: #047857;
+  --emerald-bright: #059669;
+  --emerald-fill: #10b981;
+  --emerald-top: #6ee7b7;
+  --emerald-soft: rgba(16, 185, 129, 0.14);
+  --emerald-border: rgba(5, 150, 105, 0.28);
+
+  --coral: #be123c;
+  --coral-bright: #e11d48;
+  --coral-fill: #f43f5e;
+  --coral-top: #fda4af;
+  --coral-soft: rgba(244, 63, 94, 0.13);
+  --coral-border: rgba(225, 29, 72, 0.26);
+
+  --amber: #b45309;
+  --amber-fill: #f59e0b;
+  --amber-top: #fcd34d;
+
+  /* Aqua Primary Action */
+  --aqua-text: #0369a1;
+  --aqua-soft: rgba(14, 165, 233, 0.14);
+  --focus-ring: rgba(2, 132, 199, 0.55);
+
+  /* Liquid Progress Track */
+  --track-bg: rgba(12, 74, 110, 0.1);
+  --track-shadow: inset 0 1px 3px rgba(12, 74, 110, 0.16);
+
+  /* Chart Grid */
+  --chart-grid: rgba(12, 74, 110, 0.11);
+  --chart-axis: #3b5b72;
+  --chart-cursor: rgba(14, 165, 233, 0.08);
+  --backdrop-scrim: rgba(7, 33, 54, 0.28);
+
+  color-scheme: light;
+}
+
+[data-theme="dark"] {
+  /* Atmospheric Midnight Aero Backdrop */
+  --bg-base: #041322;
+  --bg-mesh:
+    radial-gradient(ellipse 80% 60% at 12% 0%, rgba(14, 165, 233, 0.18) 0%, transparent 60%),
+    radial-gradient(ellipse 70% 55% at 90% 8%, rgba(16, 185, 129, 0.12) 0%, transparent 58%),
+    radial-gradient(ellipse 75% 60% at 50% 100%, rgba(6, 78, 115, 0.22) 0%, transparent 65%),
+    linear-gradient(160deg, #041322 0%, #072136 48%, #03101c 100%);
+  --orb-1: rgba(14, 165, 233, 0.15);
+  --orb-2: rgba(16, 185, 129, 0.11);
+  --orb-3: rgba(56, 189, 248, 0.1);
+
+  /* Glass Surfaces */
+  --glass-bg: rgba(12, 36, 58, 0.58);
+  --glass-bg-elevated: rgba(14, 42, 68, 0.82);
+  --glass-bg-subtle: rgba(10, 30, 49, 0.46);
+  --glass-border: rgba(186, 230, 253, 0.2);
+  --glass-hairline: 0 0 0 1px rgba(0, 0, 0, 0.24);
+  --glass-sheen: inset 0 1px 1px rgba(224, 242, 254, 0.28), inset 0 -1px 2px rgba(0, 0, 0, 0.35);
+  --glass-shadow: 0 16px 40px -10px rgba(0, 8, 18, 0.65), 0 0 26px -10px rgba(56, 189, 248, 0.14);
+  --glass-shadow-elevated: 0 26px 68px -12px rgba(0, 6, 14, 0.82), 0 0 36px -10px rgba(56, 189, 248, 0.18);
+
+  /* Typography — WCAG AA >= 4.5:1 on dark glass */
+  --text-primary: #f0f9ff;
+  --text-secondary: #bae6fd;
+  --text-muted: #8fb5cc;
+
+  /* Crisp Controls (Layer 2 on glass) */
+  --control-bg: rgba(19, 54, 84, 0.78);
+  --control-bg-hover: rgba(25, 68, 104, 0.92);
+  --control-border: rgba(186, 230, 253, 0.22);
+  --control-active-bg: rgba(28, 79, 120, 0.95);
+  --input-bg: rgba(8, 28, 46, 0.86);
+  --input-border: rgba(186, 230, 253, 0.24);
+  --row-hover: rgba(56, 189, 248, 0.1);
+  --divider: rgba(186, 230, 253, 0.13);
+
+  /* Semantic Money Colors */
+  --emerald: #34d399;
+  --emerald-bright: #34d399;
+  --emerald-fill: #10b981;
+  --emerald-top: #6ee7b7;
+  --emerald-soft: rgba(16, 185, 129, 0.2);
+  --emerald-border: rgba(52, 211, 153, 0.34);
+
+  --coral: #fb7185;
+  --coral-bright: #fb7185;
+  --coral-fill: #f43f5e;
+  --coral-top: #fda4af;
+  --coral-soft: rgba(244, 63, 94, 0.2);
+  --coral-border: rgba(251, 113, 133, 0.34);
+
+  --amber: #fbbf24;
+  --amber-fill: #f59e0b;
+  --amber-top: #fde68a;
+
+  /* Aqua Primary Action */
+  --aqua-text: #7dd3fc;
+  --aqua-soft: rgba(14, 165, 233, 0.2);
+  --focus-ring: rgba(56, 189, 248, 0.72);
+
+  /* Liquid Progress Track */
+  --track-bg: rgba(2, 12, 22, 0.52);
+  --track-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.45);
+
+  /* Chart Grid */
+  --chart-grid: rgba(186, 230, 253, 0.12);
+  --chart-axis: #9ec4da;
+  --chart-cursor: rgba(56, 189, 248, 0.1);
+  --backdrop-scrim: rgba(1, 8, 16, 0.62);
+
+  color-scheme: dark;
+}
+
+@layer base {
+  html,
+  body {
+    font-family: var(--font-sans);
+    background-color: var(--bg-base);
+    color: var(--text-primary);
+    min-height: 100%;
+    margin: 0;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+    transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+      color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+  }
+
+  button,
+  input,
+  select,
+  textarea {
+    font-family: inherit;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--focus-ring);
+    outline-offset: 2px;
+  }
+}
+
+/* Atmospheric Backdrop Mesh */
+.aero-backdrop {
+  position: relative;
+  min-height: 100vh;
+  background: var(--bg-mesh);
+  background-attachment: fixed;
+  overflow-x: clip;
+}
+
+.aero-orb {
+  position: fixed;
+  border-radius: 9999px;
+  filter: blur(76px);
+  pointer-events: none;
+  z-index: 0;
+  will-change: transform;
+}
+
+.aero-orb-1 {
+  top: -120px;
+  left: -80px;
+  width: 440px;
+  height: 440px;
+  background: var(--orb-1);
+  animation: orbFloat1 20s ease-in-out infinite alternate;
+}
+
+.aero-orb-2 {
+  top: -60px;
+  right: -110px;
+  width: 480px;
+  height: 480px;
+  background: var(--orb-2);
+  animation: orbFloat2 24s ease-in-out infinite alternate;
+}
+
+.aero-orb-3 {
+  bottom: -140px;
+  left: 38%;
+  width: 520px;
+  height: 420px;
+  background: var(--orb-3);
+  animation: orbFloat3 26s ease-in-out infinite alternate;
+}
+
+@keyframes orbFloat1 {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(28px, 18px, 0) scale(1.06);
+  }
+}
+
+@keyframes orbFloat2 {
+  from {
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(-26px, 24px, 0) scale(1.05);
+  }
+}
+
+@keyframes orbFloat3 {
+  from {
+    transform: translate3d(-50%, 0, 0) scale(1);
+  }
+  to {
+    transform: translate3d(-46%, -20px, 0) scale(1.04);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .aero-orb {
+    animation: none !important;
+  }
+  * {
+    transition-duration: 0.01ms !important;
+    animation-duration: 0.01ms !important;
+  }
+}
+
+/* Glass Layers */
+.glass-panel {
+  background: var(--glass-bg);
+  backdrop-filter: blur(20px) saturate(165%);
+  -webkit-backdrop-filter: blur(20px) saturate(165%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), var(--glass-hairline), var(--glass-sheen);
+  border-radius: 22px;
+}
+
+.glass-dock {
+  background: var(--glass-bg);
+  backdrop-filter: blur(24px) saturate(175%);
+  -webkit-backdrop-filter: blur(24px) saturate(175%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), var(--glass-hairline), var(--glass-sheen);
+  border-radius: 26px;
+}
+
+.glass-elevated {
+  background: var(--glass-bg-elevated);
+  backdrop-filter: blur(30px) saturate(185%);
+  -webkit-backdrop-filter: blur(30px) saturate(185%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow-elevated), var(--glass-hairline), var(--glass-sheen);
+}
+
+.glass-tooltip {
+  background: var(--glass-bg-elevated);
+  backdrop-filter: blur(20px) saturate(180%);
+  -webkit-backdrop-filter: blur(20px) saturate(180%);
+  border: 1px solid var(--glass-border);
+  box-shadow: var(--glass-shadow), var(--glass-hairline), var(--glass-sheen);
+  border-radius: 14px;
+  color: var(--text-primary);
+}
+
+/* Tabular Money Precision */
+.money {
+  font-variant-numeric: tabular-nums;
+  font-feature-settings: "tnum" 1;
+}
+
+/* Tactile Frutiger Aero Glossy Pill Buttons */
+.aero-btn-primary {
+  position: relative;
+  overflow: hidden;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.45rem;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  color: #ffffff;
+  font-weight: 600;
+  border: 1px solid rgba(186, 230, 253, 0.55);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.72),
+    inset 0 -2px 4px rgba(3, 105, 161, 0.45),
+    0 8px 20px -6px rgba(2, 132, 199, 0.5);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    filter 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.aero-btn-primary::before {
+  content: "";
+  position: absolute;
+  inset: 1px 2px auto 2px;
+  height: 50%;
+  border-radius: 9999px 9999px 40% 40%;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.45) 0%, rgba(255, 255, 255, 0) 100%);
+  pointer-events: none;
+}
+
+.aero-btn-primary:hover:not(:disabled) {
+  transform: translateY(-1px);
+  filter: brightness(1.05);
+  box-shadow:
+    inset 0 1px 1px rgba(255, 255, 255, 0.8),
+    inset 0 -2px 4px rgba(3, 105, 161, 0.45),
+    0 12px 24px -6px rgba(2, 132, 199, 0.58);
+}
+
+.aero-btn-primary:active:not(:disabled) {
+  transform: scale(0.98);
+  filter: brightness(0.97);
+}
+
+.aero-btn-primary:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+.aero-btn-ghost {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  border-radius: 9999px;
+  background: var(--control-bg);
+  color: var(--text-primary);
+  font-weight: 500;
+  border: 1px solid var(--control-border);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.32), 0 1px 3px rgba(12, 74, 110, 0.08);
+  transition: transform 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    background-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    border-color 180ms cubic-bezier(0.22, 1, 0.36, 1);
+  cursor: pointer;
+}
+
+.aero-btn-ghost:hover:not(:disabled) {
+  background: var(--control-bg-hover);
+  transform: translateY(-1px);
+}
+
+.aero-btn-ghost:active:not(:disabled) {
+  transform: scale(0.98);
+}
+
+.aero-btn-ghost:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.aero-input {
+  background: var(--input-bg);
+  border: 1px solid var(--input-border);
+  color: var(--text-primary);
+  border-radius: 14px;
+  transition: border-color 180ms cubic-bezier(0.22, 1, 0.36, 1),
+    box-shadow 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.aero-input::placeholder {
+  color: var(--text-muted);
+}
+
+.aero-input:focus {
+  outline: none;
+  border-color: #0ea5e9;
+  box-shadow: 0 0 0 3px rgba(14, 165, 233, 0.22);
+}
+
+/* Liquid Capsule Progress Bars */
+.liquid-track {
+  position: relative;
+  width: 100%;
+  height: 11px;
+  border-radius: 9999px;
+  background: var(--track-bg);
+  box-shadow: var(--track-shadow);
+  overflow: hidden;
+}
+
+.liquid-fill {
+  position: relative;
+  height: 100%;
+  border-radius: 9999px;
+  transition: width 260ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.liquid-fill::after {
+  content: "";
+  position: absolute;
+  inset: 1px 2px auto 2px;
+  height: 36%;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.62) 0%, rgba(255, 255, 255, 0) 100%);
+  pointer-events: none;
+}
+
+.liquid-fill-emerald {
+  background: linear-gradient(90deg, #059669 0%, #10b981 55%, #34d399 100%);
+  box-shadow: 0 0 12px rgba(16, 185, 129, 0.3);
+}
+
+.liquid-fill-amber {
+  background: linear-gradient(90deg, #d97706 0%, #f59e0b 65%, #fbbf24 100%);
+  box-shadow: 0 0 10px rgba(245, 158, 11, 0.26);
+}
+
+.liquid-fill-coral {
+  background: linear-gradient(90deg, #be123c 0%, #f43f5e 60%, #fb7185 100%);
+  box-shadow: 0 0 12px rgba(244, 63, 94, 0.3);
+}
+
+/* Range Slider Styling for Splits */
+.aero-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 8px;
+  border-radius: 9999px;
+  background: var(--track-bg);
+  box-shadow: var(--track-shadow);
+  cursor: pointer;
+}
+
+.aero-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #67e8f9 0%, #0284c7 100%);
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.45);
+  transition: transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.aero-slider::-webkit-slider-thumb:hover {
+  transform: scale(1.12);
+}
+
+.aero-slider::-moz-range-thumb {
+  width: 18px;
+  height: 18px;
+  border-radius: 9999px;
+  background: linear-gradient(180deg, #67e8f9 0%, #0284c7 100%);
+  border: 2px solid #ffffff;
+  box-shadow: 0 2px 6px rgba(2, 132, 199, 0.45);
+}
+
+/* Subtle modal & drawer transitions */
+@keyframes glassFadeIn {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+@keyframes modalRise {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 12px, 0) scale(0.985);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes drawerSlide {
+  from {
+    transform: translate3d(100%, 0, 0);
+  }
+  to {
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+.animate-scrim {
+  animation: glassFadeIn 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-modal {
+  animation: modalRise 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.animate-drawer {
+  animation: drawerSlide 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Thin translucent scrollbars */
+.glass-scroll::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+.glass-scroll::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.glass-scroll::-webkit-scrollbar-thumb {
+  background: var(--divider);
+  border-radius: 9999px;
+}

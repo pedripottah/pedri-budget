@@ -308,6 +308,29 @@ def _launch_tui() -> None:
     run_tui()
 
 
+def _run_web_server(host: str, port: int, open_browser: bool) -> None:
+    import threading
+    import webbrowser
+
+    import uvicorn
+
+    from pedri.api.app import create_app, get_web_dist_dir
+
+    display_host = "127.0.0.1" if host == "0.0.0.0" else host
+    url = f"http://{display_host}:{port}"
+    console.print(f"[bold #10b981]pedri web[/bold #10b981] running at [bold cyan]{url}[/bold cyan]")
+
+    if not (get_web_dist_dir() / "index.html").is_file():
+        console.print("[dim]Note: web/dist not built yet. Run 'npm run build' inside web/.[/dim]")
+
+    if open_browser:
+        timer = threading.Timer(0.8, webbrowser.open, args=[url])
+        timer.daemon = True
+        timer.start()
+
+    uvicorn.run(create_app(), host=host, port=port, log_level="warning")
+
+
 @app.callback(invoke_without_command=True)
 def main_callback(ctx: typer.Context) -> None:
     """Launch the interactive TUI when no subcommand is given."""
@@ -319,6 +342,25 @@ def main_callback(ctx: typer.Context) -> None:
 def tui_cmd() -> None:
     """Launch the translucent Textual terminal UI."""
     _launch_tui()
+
+
+@app.command("web")
+def web_cmd(
+    host: Annotated[
+        str,
+        typer.Option("--host", help="Host interface to bind."),
+    ] = "127.0.0.1",
+    port: Annotated[
+        int,
+        typer.Option("--port", help="TCP port to listen on."),
+    ] = 8000,
+    no_open: Annotated[
+        bool,
+        typer.Option("--no-open", help="Do not automatically open the default browser."),
+    ] = False,
+) -> None:
+    """Launch the local FastAPI + Frutiger Aero web UI."""
+    _run_web_server(host, port, open_browser=not no_open)
 
 
 @app.command("export")

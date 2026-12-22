@@ -77,5 +77,17 @@ def test_cli_launches_tui_for_bare_command_and_tui_subcommand(monkeypatch) -> No
 
     res_help = runner.invoke(app, ["--help"])
     assert res_help.exit_code == 0
-    for cmd in ("tui", "budget", "split", "add", "undo", "status", "export", "backup"):
+    for cmd in ("tui", "web", "budget", "split", "add", "undo", "status", "export", "backup"):
         assert cmd in res_help.output
+
+
+def test_cli_web_command_passes_options(monkeypatch) -> None:
+    captured: list[tuple[str, int, bool]] = []
+    monkeypatch.setattr(
+        "pedri.cli._run_web_server",
+        lambda host, port, open_browser: captured.append((host, port, open_browser)),
+    )
+
+    res = runner.invoke(app, ["web", "--host", "127.0.0.1", "--port", "9123", "--no-open"])
+    assert res.exit_code == 0
+    assert captured == [("127.0.0.1", 9123, False)]

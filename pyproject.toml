@@ -14,11 +14,14 @@ dependencies = [
     "openpyxl",
     "textual",
     "textual-plotext",
+    "fastapi",
+    "uvicorn[standard]",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest",
+    "httpx",
 ]
 
 [project.scripts]

@@ -1,4 +1,6 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState, type MouseEvent as ReactMouseEvent } from "react";
+import { flushSync } from "react-dom";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import type {
   BudgetConfig,
   Category,
@@ -6,6 +8,7 @@ import type {
   ThemeMode,
   Transaction,
 } from "./types";
+import { EASE_OUT } from "./lib/motion";
 import {
   deleteTransaction,
   downloadExcelExport,
@@ -30,12 +33,18 @@ interface ToastState {
   canUndo: boolean;
 }
 
+const THEME_CYCLE: Record<ThemeMode, ThemeMode> = {
+  light: "dark",
+  dark: "ucl",
+  ucl: "light",
+};
+
 function getInitialTheme(): ThemeMode {
   const attr = document.documentElement.dataset.theme;
-  if (attr === "light" || attr === "dark") return attr;
+  if (attr === "light" || attr === "dark" || attr === "ucl") return attr;
   try {
     const saved = localStorage.getItem("pedri-theme");
-    if (saved === "light" || saved === "dark") return saved;
+    if (saved === "light" || saved === "dark" || saved === "ucl") return saved;
   } catch {
     // ignore storage errors
   }
@@ -45,6 +54,7 @@ function getInitialTheme(): ThemeMode {
 }
 
 export default function App() {
+  const prefersReducedMotion = useReducedMotion();
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [budget, setBudget] = useState<BudgetConfig | null>(null);
@@ -130,8 +140,71 @@ export default function App() {
     return () => window.removeEventListener("keydown", onKeyDown);
   }, [logOpen, drawerOpen, savedOpen]);
 
-  const handleToggleTheme = () => {
-    setTheme((prev) => (prev === "light" ? "dark" : "light"));
+  const handleToggleTheme = (event?: ReactMouseEvent<HTMLButtonElement>) => {
+    const next = THEME_CYCLE[theme];
+    const reduced =
+      Boolean(prefersReducedMotion) ||
+      Boolean(window.matchMedia?.("(prefers-reduced-motion: reduce)").matches);
+    if (reduced || typeof document.startViewTransition !== "function") {
+      setTheme(next);
+      return;
+    }
+
+    let x = window.innerWidth / 2;
+    let y = window.innerHeight / 2;
+    if (event) {
+      if (event.clientX !== 0 || event.clientY !== 0) {
+        x = event.clientX;
+        y = event.clientY;
+      } else {
+        const rect = event.currentTarget.getBoundingClientRect();
+        x = rect.left + rect.width / 2;
+        y = rect.top + rect.height / 2;
+      }
+    }
+
+    const endRadius = Math.hypot(
+      Math.max(x, window.innerWidth - x),
+      Math.max(y, window.innerHeight - y)
+    );
+
+    const root = document.documentElement;
+    root.classList.add("theme-transitioning");
+
+    const vt = document.startViewTransition(() => {
+      flushSync(() => {
+        root.dataset.theme = next;
+        setTheme(next);
+      });
+    });
+
+    vt.ready
+      .then(() => {
+        root.animate(
+          {
+            clipPath: [
+              `circle(0px at ${x}px ${y}px)`,
+              `circle(${endRadius}px at ${x}px ${y}px)`,
+            ],
+          },
+          {
+            duration: 520,
+            easing: "cubic-bezier(0.22, 1, 0.36, 1)",
+            pseudoElement: "::view-transition-new(root)",
+          }
+        );
+      })
+      .catch(() => {
+        // Ignore aborted transitions during rapid consecutive clicks
+      });
+
+    vt.finished
+      .finally(() => {
+        root.classList.remove("theme-transitioning");
+      })
+      .catch(() => {
+        // Ignore aborted transition rejection
+      });
   };
 
   const handleOpenCreate = () => {
@@ -200,19 +273,30 @@ export default function App() {
       <div className="aero-orb aero-orb-1" aria-hidden="true" />
       <div className="aero-orb aero-orb-2" aria-hidden="true" />
       <div className="aero-orb aero-orb-3" aria-hidden="true" />
+      <div className="ucl-floodlights" aria-hidden="true" />
 
       <div className="relative z-10 mx-auto flex min-h-screen max-w-[1220px] flex-col gap-5 px-4 py-4 sm:px-6 sm:py-6">
         {/* Zone 1: Floating Glass Top Dock */}
-        <TopDock
-          data={dashboard}
-          theme={theme}
-          exporting={exporting}
-          onToggleTheme={handleToggleTheme}
-          onOpenLog={handleOpenCreate}
-          onOpenBudget={() => setDrawerOpen(true)}
-          onOpenSaved={() => setSavedOpen(true)}
-          onExport={handleExport}
-        />
+        <motion.div
+          initial={prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }}
+          animate={{ opacity: 1, y: 0 }}
+          transition={{
+            duration: prefersReducedMotion ? 0.16 : 0.26,
+            delay: 0,
+            ease: EASE_OUT,
+          }}
+        >
+          <TopDock
+            data={dashboard}
+            theme={theme}
+            exporting={exporting}
+            onToggleTheme={handleToggleTheme}
+            onOpenLog={handleOpenCreate}
+            onOpenBudget={() => setDrawerOpen(true)}
+            onOpenSaved={() => setSavedOpen(true)}
+            onExport={handleExport}
+          />
+        </motion.div>
 
         {loading && !dashboard ? (
           <div className="grid grid-cols-1 gap-5 lg:grid-cols-2">
@@ -236,7 +320,18 @@ export default function App() {
           dashboard && (
             <main className="flex flex-1 flex-col gap-5">
               {/* Zone 2: Primary Visual Stage (Emerald vs Coral) */}
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <motion.div
+                className="grid grid-cols-1 gap-5 lg:grid-cols-12"
+                initial={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }
+                }
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: prefersReducedMotion ? 0.16 : 0.26,
+                  delay: prefersReducedMotion ? 0 : 0.045,
+                  ease: EASE_OUT,
+                }}
+              >
                 <div className="min-w-0 lg:col-span-5">
                   <IncomeExpenseChart data={dashboard} />
                 </div>
@@ -246,10 +341,21 @@ export default function App() {
                     periodType={dashboard.period_type}
                   />
                 </div>
-              </div>
+              </motion.div>
 
               {/* Zone 3: Lower Split */}
-              <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+              <motion.div
+                className="grid grid-cols-1 gap-5 lg:grid-cols-12"
+                initial={
+                  prefersReducedMotion ? { opacity: 0 } : { opacity: 0, y: 8 }
+                }
+                animate={{ opacity: 1, y: 0 }}
+                transition={{
+                  duration: prefersReducedMotion ? 0.16 : 0.26,
+                  delay: prefersReducedMotion ? 0 : 0.085,
+                  ease: EASE_OUT,
+                }}
+              >
                 <div className="min-w-0 lg:col-span-6">
                   <CategoryBudgets
                     data={dashboard}
@@ -266,7 +372,7 @@ export default function App() {
                     busyId={busyTxId}
                   />
                 </div>
-              </div>
+              </motion.div>
             </main>
           )
         )}
@@ -302,14 +408,17 @@ export default function App() {
         onClose={() => setSavedOpen(false)}
       />
 
-      {toast && (
-        <UndoToast
-          message={toast.message}
-          canUndo={toast.canUndo}
-          onUndo={() => void handleUndo()}
-          onDismiss={() => setToast(null)}
-        />
-      )}
+      <AnimatePresence>
+        {toast && (
+          <UndoToast
+            key="undo-toast"
+            message={toast.message}
+            canUndo={toast.canUndo}
+            onUndo={() => void handleUndo()}
+            onDismiss={() => setToast(null)}
+          />
+        )}
+      </AnimatePresence>
     </div>
   );
 }

@@ -9,6 +9,7 @@ import {
 } from "recharts";
 import type { DailyCashflow, PeriodType } from "../types";
 import { formatShortDate, formatVnd, formatVndCompact } from "../lib/vnd";
+import { GlassCard } from "./GlassCard";
 
 interface CashflowChartProps {
   series: DailyCashflow[];
@@ -52,7 +53,7 @@ export function CashflowChart({ series, periodType }: CashflowChartProps) {
   const tickInterval = isMonthly ? 4 : 0;
 
   return (
-    <section className="glass-panel flex flex-col p-5 sm:p-6">
+    <GlassCard className="flex flex-col p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[1.02rem] font-bold tracking-[-0.015em]">
           Cashflow
@@ -147,6 +148,6 @@ export function CashflowChart({ series, periodType }: CashflowChartProps) {
           {series.filter((d) => d.income_vnd > 0 || d.expense_vnd > 0).length} active days
         </span>
       </div>
-    </section>
+    </GlassCard>
   );
 }

@@ -1,3 +1,5 @@
+import type { MouseEvent as ReactMouseEvent } from "react";
+import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
   Download,
   Moon,
@@ -7,18 +9,28 @@ import {
   Sun,
 } from "lucide-react";
 import type { DashboardData, ThemeMode } from "../types";
-import { formatPeriodRange, formatVnd } from "../lib/vnd";
+import { formatPeriodRange } from "../lib/vnd";
+import { EASE_OUT, MORPH_TRANSITION } from "../lib/motion";
+import { AnimatedVnd } from "./AnimatedVnd";
+import { StarballLogo } from "./StarballLogo";
+import uclStarballIcon from "../assets/ucl-starball.png";
 
 interface TopDockProps {
   data: DashboardData | null;
   theme: ThemeMode;
   exporting: boolean;
-  onToggleTheme: () => void;
+  onToggleTheme: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onOpenLog: () => void;
   onOpenBudget: () => void;
   onOpenSaved: () => void;
   onExport: () => void;
 }
+
+const THEME_LABELS: Record<ThemeMode, { current: string; next: string }> = {
+  light: { current: "Daylight Aqua", next: "Midnight Aero" },
+  dark: { current: "Midnight Aero", next: "UCL Kick of Light" },
+  ucl: { current: "UCL Kick of Light", next: "Daylight Aqua" },
+};
 
 function AquaDropletMark() {
   return (
@@ -59,6 +71,7 @@ export function TopDock({
   onOpenSaved,
   onExport,
 }: TopDockProps) {
+  const prefersReduced = useReducedMotion();
   const remaining = data ? data.remaining_budget_vnd : 0;
   const isPositive = remaining >= 0;
   const periodLabel = !data?.has_budget
@@ -69,48 +82,60 @@ export function TopDock({
   const rangeLabel = data
     ? formatPeriodRange(data.period_start, data.period_end)
     : "";
+  const themeMeta = THEME_LABELS[theme];
+  const logoKey = theme === "ucl" ? "ucl" : "aero";
 
   return (
     <header className="glass-dock relative z-10 px-4 py-3.5 sm:px-6 sm:py-4">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
         {/* Left: Brand + Period */}
-        <div className="flex items-center justify-between gap-4 lg:justify-start">
-          <div className="flex items-center gap-3">
-            <AquaDropletMark />
-            <div>
-              <div className="text-[1.05rem] font-extrabold leading-tight tracking-[-0.02em]">
-                pedri
-              </div>
-              <div
-                className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-medium"
-                style={{ color: "var(--text-secondary)" }}
+        <div className="flex items-center gap-3">
+          <div className="relative h-9 w-9 shrink-0">
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.span
+                key={logoKey}
+                className="absolute inset-0 inline-flex items-center justify-center"
+                initial={
+                  prefersReduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.9, filter: "blur(3px)" }
+                }
+                animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+                exit={
+                  prefersReduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.9, filter: "blur(3px)" }
+                }
+                transition={{ duration: 0.24, ease: EASE_OUT }}
               >
-                <span>{periodLabel}</span>
-                {rangeLabel && (
-                  <>
-                    <span style={{ color: "var(--text-muted)" }} aria-hidden="true">
-                      /
-                    </span>
-                    <span style={{ color: "var(--text-muted)" }}>{rangeLabel}</span>
-                  </>
-                )}
-              </div>
+                {theme === "ucl" ? <StarballLogo /> : <AquaDropletMark />}
+              </motion.span>
+            </AnimatePresence>
+          </div>
+          <div>
+            <div className="text-[1.05rem] font-extrabold leading-tight tracking-[-0.02em]">
+              pedri
+            </div>
+            <div
+              className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-medium"
+              style={{ color: "var(--text-secondary)" }}
+            >
+              <span>{periodLabel}</span>
+              {rangeLabel && (
+                <>
+                  <span style={{ color: "var(--text-muted)" }} aria-hidden="true">
+                    /
+                  </span>
+                  <span style={{ color: "var(--text-muted)" }}>{rangeLabel}</span>
+                </>
+              )}
             </div>
           </div>
-
-          {/* Mobile quick Log button */}
-          <button
-            type="button"
-            onClick={onOpenLog}
-            className="aero-btn-primary px-4 py-2 text-sm lg:hidden"
-          >
-            <Plus size={16} strokeWidth={2.5} aria-hidden="true" />
-            <span>Log</span>
-          </button>
         </div>
 
         {/* Center: Hero Remaining Budget */}
-        <div className="flex items-baseline justify-between gap-4 border-y py-2.5 lg:flex-col lg:items-center lg:justify-center lg:gap-0.5 lg:border-y-0 lg:py-0"
+        <div
+          className="flex items-baseline justify-between gap-4 border-y py-2.5 lg:flex-col lg:items-center lg:justify-center lg:gap-0.5 lg:border-y-0 lg:py-0"
           style={{ borderColor: "var(--divider)" }}
         >
           <span
@@ -125,16 +150,16 @@ export function TopDock({
               color: isPositive ? "var(--emerald)" : "var(--coral)",
             }}
           >
-            {formatVnd(remaining)}
+            {data ? <AnimatedVnd value={data.remaining_budget_vnd} /> : "—"}
           </div>
         </div>
 
-        {/* Right: Saved Badge + Controls + Glossy + Log */}
+        {/* Right: Saved Badge + Controls + Single Glossy + Log */}
         <div className="flex flex-wrap items-center gap-2 lg:justify-end">
           <button
             type="button"
             onClick={onOpenSaved}
-            className="inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold transition-transform duration-150 hover:-translate-y-[1px] active:scale-[0.98]"
+            className="press-pill inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs font-semibold"
             style={{
               background: "var(--emerald-soft)",
               border: "1px solid var(--emerald-border)",
@@ -145,9 +170,14 @@ export function TopDock({
           >
             <PiggyBank size={15} strokeWidth={2.2} aria-hidden="true" />
             <span>Saved</span>
-            <span className="money font-bold">
-              {formatVnd(data?.cumulative_saved_vnd ?? 0)}
-            </span>
+            {data ? (
+              <AnimatedVnd
+                value={data.cumulative_saved_vnd}
+                className="font-bold"
+              />
+            ) : (
+              <span className="money font-bold">—</span>
+            )}
           </button>
 
           <button
@@ -174,27 +204,50 @@ export function TopDock({
           <button
             type="button"
             onClick={onToggleTheme}
-            className="aero-btn-ghost h-9 w-9 p-0"
-            aria-label={
-              theme === "light"
-                ? "Switch to Midnight Aero dark theme"
-                : "Switch to Daylight Aqua light theme"
-            }
-            title={
-              theme === "light" ? "Midnight Aero (Dark)" : "Daylight Aqua (Light)"
-            }
+            className="aero-btn-ghost relative h-9 w-9 overflow-hidden p-0"
+            aria-label={`Theme: ${themeMeta.current}. Switch to ${themeMeta.next}`}
+            title={`${themeMeta.current} → ${themeMeta.next}`}
           >
-            {theme === "light" ? (
-              <Moon size={15} strokeWidth={2.1} aria-hidden="true" />
-            ) : (
-              <Sun size={15} strokeWidth={2.1} aria-hidden="true" />
-            )}
+            <AnimatePresence mode="popLayout" initial={false}>
+              <motion.span
+                key={theme}
+                className="inline-flex items-center justify-center"
+                initial={
+                  prefersReduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.9, filter: "blur(2.5px)" }
+                }
+                animate={{ opacity: 1, scale: 1, filter: "blur(0px)" }}
+                exit={
+                  prefersReduced
+                    ? { opacity: 0 }
+                    : { opacity: 0, scale: 0.9, filter: "blur(2.5px)" }
+                }
+                transition={MORPH_TRANSITION}
+              >
+                {theme === "light" ? (
+                  <Sun size={15} strokeWidth={2.1} aria-hidden="true" />
+                ) : theme === "dark" ? (
+                  <Moon size={15} strokeWidth={2.1} aria-hidden="true" />
+                ) : (
+                  <img
+                    src={uclStarballIcon}
+                    alt=""
+                    width={18}
+                    height={18}
+                    aria-hidden="true"
+                    draggable={false}
+                    className="pointer-events-none block h-[18px] w-[18px] select-none object-contain"
+                  />
+                )}
+              </motion.span>
+            </AnimatePresence>
           </button>
 
           <button
             type="button"
             onClick={onOpenLog}
-            className="aero-btn-primary hidden px-4.5 py-2 text-sm lg:inline-flex"
+            className="aero-btn-primary inline-flex px-4.5 py-2 text-sm"
             title="Quick log transaction (A)"
           >
             <Plus size={16} strokeWidth={2.5} aria-hidden="true" />

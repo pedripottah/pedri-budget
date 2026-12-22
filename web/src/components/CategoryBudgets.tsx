@@ -1,7 +1,9 @@
 import { SlidersHorizontal } from "lucide-react";
 import type { DashboardData } from "../types";
 import { CategoryIcon } from "../lib/icons";
-import { formatVnd, formatVndCompact } from "../lib/vnd";
+import { formatVndCompact } from "../lib/vnd";
+import { AnimatedVnd } from "./AnimatedVnd";
+import { GlassCard } from "./GlassCard";
 
 interface CategoryBudgetsProps {
   data: DashboardData;
@@ -10,7 +12,7 @@ interface CategoryBudgetsProps {
 
 export function CategoryBudgets({ data, onOpenSplits }: CategoryBudgetsProps) {
   return (
-    <section className="glass-panel flex flex-col p-5 sm:p-6">
+    <GlassCard className="flex flex-col p-5 sm:p-6">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-[1.02rem] font-bold tracking-[-0.015em]">
           Category Budgets
@@ -108,7 +110,10 @@ export function CategoryBudgets({ data, onOpenSplits }: CategoryBudgetsProps) {
                 >
                   <div
                     className={`liquid-fill ${fillClass}`}
-                    style={{ width: `${widthPct}%` }}
+                    style={{
+                      transform: `translateX(-${100 - widthPct}%)`,
+                      opacity: widthPct <= 0 ? 0 : 1,
+                    }}
                   />
                 </div>
               </div>
@@ -144,22 +149,24 @@ export function CategoryBudgets({ data, onOpenSplits }: CategoryBudgetsProps) {
                   {data.unallocated_pct}%
                 </span>
               </div>
-              <span
-                className="money text-sm font-bold"
+              <AnimatedVnd
+                value={data.saved_allocated_vnd}
+                className="text-sm font-bold"
                 style={{ color: "var(--emerald)" }}
-              >
-                {formatVnd(data.saved_allocated_vnd)}
-              </span>
+              />
             </div>
             <div className="liquid-track mt-2">
               <div
                 className="liquid-fill liquid-fill-emerald"
-                style={{ width: `${Math.min(100, Math.max(0, data.unallocated_pct))}%` }}
+                style={{
+                  transform: `translateX(-${100 - Math.min(100, Math.max(0, data.unallocated_pct))}%)`,
+                  opacity: data.unallocated_pct <= 0 ? 0 : 1,
+                }}
               />
             </div>
           </div>
         </div>
       )}
-    </section>
+    </GlassCard>
   );
 }

@@ -2,6 +2,7 @@ import { Pencil, Plus, Trash2, Undo2 } from "lucide-react";
 import type { Transaction } from "../types";
 import { CategoryIcon } from "../lib/icons";
 import { formatShortDate, formatSignedVnd } from "../lib/vnd";
+import { GlassCard } from "./GlassCard";
 
 interface RecentTransactionsProps {
   transactions: Transaction[];
@@ -21,7 +22,7 @@ export function RecentTransactions({
   busyId,
 }: RecentTransactionsProps) {
   return (
-    <section className="glass-panel flex flex-col p-5 sm:p-6">
+    <GlassCard className="flex flex-col p-5 sm:p-6">
       <div className="flex items-center justify-between gap-2">
         <h2 className="text-[1.02rem] font-bold tracking-[-0.015em]">
           Recent Transactions
@@ -121,7 +122,7 @@ export function RecentTransactions({
                         type="button"
                         onClick={() => onEdit(tx)}
                         disabled={isBusy}
-                        className="rounded-full p-1.5 transition-colors"
+                        className="press-pill rounded-full p-1.5"
                         style={{ color: "var(--text-secondary)", cursor: "pointer" }}
                         aria-label={`Edit ${tx.category_name} transaction`}
                         title="Edit"
@@ -132,7 +133,7 @@ export function RecentTransactions({
                         type="button"
                         onClick={() => onDelete(tx)}
                         disabled={isBusy}
-                        className="rounded-full p-1.5 transition-colors"
+                        className="press-pill rounded-full p-1.5"
                         style={{ color: "var(--coral)", cursor: "pointer" }}
                         aria-label={`Delete ${tx.category_name} transaction`}
                         title="Delete"
@@ -147,6 +148,6 @@ export function RecentTransactions({
           </ul>
         </div>
       )}
-    </section>
+    </GlassCard>
   );
 }

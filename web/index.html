@@ -20,7 +20,7 @@
         try {
           var stored = localStorage.getItem("pedri-theme");
           var theme =
-            stored === "light" || stored === "dark"
+            stored === "light" || stored === "dark" || stored === "ucl"
               ? stored
               : window.matchMedia &&
                   window.matchMedia("(prefers-color-scheme: dark)").matches

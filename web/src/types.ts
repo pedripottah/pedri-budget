@@ -1,6 +1,6 @@
 export type PeriodType = "weekly" | "monthly";
 export type TransactionType = "expense" | "income";
-export type ThemeMode = "light" | "dark";
+export type ThemeMode = "light" | "dark" | "ucl";
 
 export interface BudgetConfig {
   period_type: PeriodType;

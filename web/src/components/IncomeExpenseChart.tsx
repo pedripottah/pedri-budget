@@ -10,6 +10,8 @@ import {
 } from "recharts";
 import type { DashboardData } from "../types";
 import { formatSignedVnd, formatVnd, formatVndCompact } from "../lib/vnd";
+import { AnimatedVnd } from "./AnimatedVnd";
+import { GlassCard } from "./GlassCard";
 
 interface IncomeExpenseChartProps {
   data: DashboardData;
@@ -51,7 +53,7 @@ export function IncomeExpenseChart({ data }: IncomeExpenseChartProps) {
   const netPositive = data.net_cashflow_vnd >= 0;
 
   return (
-    <section className="glass-panel flex flex-col p-5 sm:p-6">
+    <GlassCard className="flex flex-col p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-[1.02rem] font-bold tracking-[-0.015em]">
           Income vs. Expenses
@@ -65,7 +67,10 @@ export function IncomeExpenseChart({ data }: IncomeExpenseChartProps) {
           }}
         >
           <span>Net</span>
-          <span>{formatSignedVnd(data.net_cashflow_vnd)}</span>
+          <AnimatedVnd
+            value={data.net_cashflow_vnd}
+            format={formatSignedVnd}
+          />
         </span>
       </div>
 
@@ -144,9 +149,11 @@ export function IncomeExpenseChart({ data }: IncomeExpenseChartProps) {
               aria-hidden="true"
             />
             <span style={{ color: "var(--text-secondary)" }}>Inflow</span>
-            <span className="money font-bold" style={{ color: "var(--emerald)" }}>
-              {formatVnd(data.total_inflow_vnd)}
-            </span>
+            <AnimatedVnd
+              value={data.total_inflow_vnd}
+              className="font-bold"
+              style={{ color: "var(--emerald)" }}
+            />
           </span>
           {data.extra_income_vnd > 0 && (
             <span className="money" style={{ color: "var(--text-muted)" }}>
@@ -162,11 +169,13 @@ export function IncomeExpenseChart({ data }: IncomeExpenseChartProps) {
             aria-hidden="true"
           />
           <span style={{ color: "var(--text-secondary)" }}>Expenses</span>
-          <span className="money font-bold" style={{ color: "var(--coral)" }}>
-            {formatVnd(data.total_expense_vnd)}
-          </span>
+          <AnimatedVnd
+            value={data.total_expense_vnd}
+            className="font-bold"
+            style={{ color: "var(--coral)" }}
+          />
         </span>
       </div>
-    </section>
+    </GlassCard>
   );
 }

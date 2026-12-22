@@ -1,0 +1,32 @@
+[build-system]
+requires = ["setuptools>=69.0"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "pedri"
+version = "0.1.0"
+description = "Fast, personal, local-first money management app in VND."
+requires-python = ">=3.11"
+dependencies = [
+    "typer",
+    "rich",
+    "pydantic",
+    "openpyxl",
+]
+
+[project.optional-dependencies]
+dev = [
+    "pytest",
+]
+
+[project.scripts]
+pedri = "pedri.cli:app"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+"pedri.core" = ["schema.sql"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -49,8 +49,18 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function fetchDashboard(): Promise<DashboardData> {
-  return request<DashboardData>("/api/dashboard");
+export function fetchDashboard(params?: {
+  offset?: number;
+  month?: string;
+}): Promise<DashboardData> {
+  const search = new URLSearchParams();
+  if (params?.month) {
+    search.set("month", params.month);
+  } else if (typeof params?.offset === "number" && params.offset !== 0) {
+    search.set("offset", String(params.offset));
+  }
+  const qs = search.toString();
+  return request<DashboardData>(qs ? `/api/dashboard?${qs}` : "/api/dashboard");
 }
 
 export function createTransaction(input: {

@@ -239,13 +239,51 @@ def undo_cmd() -> None:
     )
 
 
-@app.command("status")
-def status_cmd() -> None:
-    """Show current period cashflow, category bars, and Saved balance."""
-    summary = service.get_period_summary()
+def _format_cli_comparison(pct: float, delta_vnd: int, prev_label: str) -> str:
+    abs_pct = abs(pct)
+    pct_str = f"{int(abs_pct)}%" if abs_pct == int(abs_pct) else f"{abs_pct:.1f}%"
+    if delta_vnd < 0:
+        return f"[#10b981]↓ {pct_str} vs {prev_label}[/#10b981]"
+    if delta_vnd > 0:
+        return f"[#dc2626]↑ {pct_str} vs {prev_label}[/#dc2626]"
+    return f"[dim]0% vs {prev_label}[/dim]"
 
-    period_label = summary.period_type.capitalize() if summary.period_type else "No budget configured"
-    header_text = f"{period_label} · {summary.period_start} → {summary.period_end}"
+
+@app.command("status")
+def status_cmd(
+    month: Annotated[
+        Optional[str],
+        typer.Option("--month", "-m", help="Inspect a specific month (YYYY-MM)."),
+    ] = None,
+    prev: Annotated[
+        int,
+        typer.Option("--prev", help="Inspect N periods ago (e.g. --prev 1)."),
+    ] = 0,
+) -> None:
+    """Show period cashflow, spending comparison, category bars, and Saved balance."""
+    if month is not None and prev != 0:
+        _fail("Specify either --month or --prev, not both.")
+        return
+    if prev < 0:
+        _fail("Future periods cannot be viewed (--prev must be >= 0).")
+        return
+
+    try:
+        summary = service.get_period_summary(
+            period_offset=-prev,
+            month=month,
+            strict_future=True,
+        )
+    except ValueError as exc:
+        _fail(str(exc))
+        return
+
+    cadence_label = summary.period_type.capitalize() if summary.period_type else "No budget configured"
+    past_tag = " · [yellow]Past[/yellow]" if not summary.is_current_period else ""
+    header_text = (
+        f"{summary.period_label} · {cadence_label} "
+        f"({summary.period_start} → {summary.period_end}){past_tag}"
+    )
 
     cash_color = "#10b981" if summary.net_cashflow_vnd >= 0 else "#dc2626"
     overview = Table.grid(padding=(0, 3))
@@ -254,12 +292,22 @@ def status_cmd() -> None:
     overview.add_row("Base Budget", format_vnd(summary.base_budget_vnd))
     overview.add_row("Extra Income", f"[#10b981]+{format_vnd(summary.extra_income_vnd)}[/#10b981]")
     overview.add_row("Expenses", f"[#dc2626]-{format_vnd(summary.total_expense_vnd)}[/#dc2626]")
+    if summary.comparison.expense_delta_pct is not None:
+        overview.add_row(
+            "Spending Trend",
+            _format_cli_comparison(
+                summary.comparison.expense_delta_pct,
+                summary.comparison.expense_delta_vnd,
+                summary.comparison.prev_period_label,
+            ),
+        )
     overview.add_row(
         "Net Cashflow",
         f"[bold {cash_color}]{format_vnd(summary.net_cashflow_vnd)}[/bold {cash_color}]",
     )
+    saved_row_label = "Projected Saved" if summary.is_current_period else "Period Saved"
     overview.add_row(
-        "Projected Saved",
+        saved_row_label,
         f"[bold #10b981]{format_vnd(summary.projected_saved_vnd)}[/bold #10b981]",
     )
     overview.add_row(

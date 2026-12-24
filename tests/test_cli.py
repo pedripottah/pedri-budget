@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import date
 from pathlib import Path
 
 from typer.testing import CliRunner
 
 from pedri.cli import app
+from pedri.core import periods
 
 runner = CliRunner()
 
@@ -91,3 +93,58 @@ def test_cli_web_command_passes_options(monkeypatch) -> None:
     res = runner.invoke(app, ["web", "--host", "127.0.0.1", "--port", "9123", "--no-open"])
     assert res.exit_code == 0
     assert captured == [("127.0.0.1", 9123, False)]
+
+
+def test_cli_status_past_periods_comparison_and_future_rejection() -> None:
+    today = date.today()
+    curr_bounds = periods.get_period_bounds("monthly", today)
+    prev_bounds = periods.prev_period(curr_bounds)
+    prev_ym = prev_bounds.start.strftime("%Y-%m")
+
+    assert runner.invoke(app, ["budget", "set", "6m", "--period", "monthly"]).exit_code == 0
+    assert (
+        runner.invoke(
+            app,
+            ["add", "1m", "food", "--date", prev_bounds.start.isoformat(), "--note", "prev"],
+        ).exit_code
+        == 0
+    )
+    assert (
+        runner.invoke(
+            app,
+            ["add", "800k", "food", "--date", today.isoformat(), "--note", "curr"],
+        ).exit_code
+        == 0
+    )
+
+    # Current status displays spending delta vs previous month (-20%)
+    res_curr = runner.invoke(app, ["status"])
+    assert res_curr.exit_code == 0
+    assert periods.format_period_label(curr_bounds) in res_curr.output
+    assert "↓ 20% vs" in res_curr.output
+
+    # --prev 1 inspects previous period
+    res_prev = runner.invoke(app, ["status", "--prev", "1"])
+    assert res_prev.exit_code == 0
+    assert periods.format_period_label(prev_bounds) in res_prev.output
+    assert "Past" in res_prev.output
+    assert "1,000,000 ₫" in res_prev.output
+
+    # --month YYYY-MM inspects specific month
+    res_month = runner.invoke(app, ["status", "--month", prev_ym])
+    assert res_month.exit_code == 0
+    assert periods.format_period_label(prev_bounds) in res_month.output
+    assert "1,000,000 ₫" in res_month.output
+
+    # Reject future --month, negative --prev, and mutually exclusive flags
+    res_future_month = runner.invoke(app, ["status", "--month", "2099-12"])
+    assert res_future_month.exit_code == 1
+    assert "Error:" in res_future_month.output
+
+    res_neg_prev = runner.invoke(app, ["status", "--prev", "-1"])
+    assert res_neg_prev.exit_code == 1
+    assert "Error:" in res_neg_prev.output
+
+    res_both = runner.invoke(app, ["status", "--month", prev_ym, "--prev", "1"])
+    assert res_both.exit_code == 1
+    assert "Error:" in res_both.output

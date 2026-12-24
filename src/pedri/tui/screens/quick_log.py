@@ -1,9 +1,10 @@
-"""Quick Log modal: 3-step fast transaction entry (amount -> category -> Enter)."""
+"""Quick Log modal: 3-step fast transaction entry & edit flow with conflict-free arrow navigation."""
 
 from __future__ import annotations
 
 from datetime import date
 
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical
@@ -16,61 +17,109 @@ from pedri.core.models import Transaction, TransactionType, format_vnd, parse_vn
 from pedri.tui.icons import category_icon
 
 
+class CategoryOptionList(OptionList):
+    """Category selector where ←/→ step categories and ↑/↓ move across form controls."""
+
+    BINDINGS = [
+        Binding("left", "cursor_up", "Previous Category", show=False),
+        Binding("right", "cursor_down", "Next Category", show=False),
+        Binding("up", "focus_amount", "Amount", show=False),
+        Binding("down", "focus_date", "Date", show=False),
+    ]
+
+    def action_focus_amount(self) -> None:
+        if isinstance(self.screen, QuickLogModal):
+            self.screen.focus_stop("amount")
+
+    def action_focus_date(self) -> None:
+        if isinstance(self.screen, QuickLogModal):
+            self.screen.focus_stop("date")
+
+
 class QuickLogModal(ModalScreen[Transaction | None]):
-    """Minimal glass modal for fast expense/income logging."""
+    """Minimal glass modal for fast expense/income logging and editing."""
 
     BINDINGS = [
         Binding("escape", "cancel", "Cancel"),
         Binding("ctrl+t", "toggle_type", "Toggle Type", priority=True),
     ]
 
-    def __init__(self) -> None:
+    def __init__(
+        self,
+        *,
+        editing: Transaction | None = None,
+        default_date: str | None = None,
+    ) -> None:
         super().__init__()
-        self._tx_type: TransactionType = "expense"
+        self._editing = editing
+        self._tx_type: TransactionType = editing.tx_type if editing else "expense"
+        self._initial_date: str = (
+            editing.tx_date
+            if editing is not None
+            else (default_date or date.today().isoformat())
+        )
         self._default_cat_slug: str | None = None
 
     def compose(self) -> ComposeResult:
         dialog = Vertical(id="quick-log-dialog")
-        dialog.border_title = "Quick Log  (ctrl+t toggles expense/income)"
+        if self._editing is not None:
+            dialog.border_title = "Edit Entry  (ctrl+t toggles expense/income)"
+        else:
+            dialog.border_title = "Quick Log  (ctrl+t toggles expense/income)"
+
         with dialog:
             with Horizontal(id="log-type-row"):
                 yield Button("Expense", id="btn-expense", classes="type-btn type-btn-expense-active")
                 yield Button("Income", id="btn-income", classes="type-btn")
 
             yield Static("Amount (VND)", classes="field-label")
-            yield Input(placeholder="45k, 1.5m, 250000", id="log-amount")
+            yield Input(
+                value=str(self._editing.amount_vnd) if self._editing else "",
+                placeholder="45k, 1.5m, 250000",
+                id="log-amount",
+            )
             yield Static("", id="log-amount-preview")
 
-            yield Static("Category (Enter to log)", classes="field-label")
-            cat_list = OptionList(id="log-category")
-            yield cat_list
+            yield Static("Category (←/→ select · Enter to save)", classes="field-label")
+            yield CategoryOptionList(id="log-category")
 
             with Horizontal(id="log-meta-row"):
-                with Vertical(id="log-note-wrap"):
-                    yield Static("Note (optional)", classes="field-label")
-                    yield Input(placeholder="Coffee, lunch, grab…", id="log-note")
                 with Vertical(id="log-date-wrap"):
                     yield Static("Date (YYYY-MM-DD)", classes="field-label")
-                    yield Input(value=date.today().isoformat(), id="log-date")
+                    yield Input(value=self._initial_date, id="log-date")
+                with Vertical(id="log-note-wrap"):
+                    yield Static("Note (optional)", classes="field-label")
+                    yield Input(
+                        value=self._editing.note if self._editing else "",
+                        placeholder="Coffee, lunch, grab…",
+                        id="log-note",
+                    )
 
             yield Static("", id="log-error")
 
             with Horizontal(id="log-actions"):
-                yield Button("Log Expense", id="btn-log-submit", classes="submit-expense")
                 yield Button("Cancel (Esc)", id="btn-log-cancel")
+                yield Button("Log Expense", id="btn-log-submit", classes="submit-expense")
 
     def on_mount(self) -> None:
-        cat_list = self.query_one("#log-category", OptionList)
+        cat_list = self.query_one("#log-category", CategoryOptionList)
         all_cats = service.list_categories(active_only=False, include_system=False)
         active = [c for c in all_cats if c.is_active]
         inactive = [c for c in all_cats if not c.is_active]
 
+        option_index_by_slug: dict[str, int] = {}
+        current_idx = 0
         for cat in active:
             cat_list.add_option(Option(f"{category_icon(cat.slug)}  {cat.name}", id=cat.slug))
+            option_index_by_slug[cat.slug] = current_idx
+            current_idx += 1
         if active and inactive:
             cat_list.add_option(None)  # separator
+            current_idx += 1
         for cat in inactive:
             cat_list.add_option(Option(f"{category_icon(cat.slug)}  {cat.name}", id=cat.slug))
+            option_index_by_slug[cat.slug] = current_idx
+            current_idx += 1
 
         if active:
             self._default_cat_slug = active[0].slug
@@ -79,7 +128,101 @@ class QuickLogModal(ModalScreen[Transaction | None]):
             self._default_cat_slug = inactive[0].slug
             cat_list.highlighted = 0
 
-        self.query_one("#log-amount", Input).focus()
+        if self._editing is not None and self._editing.category_slug in option_index_by_slug:
+            self._default_cat_slug = self._editing.category_slug
+            cat_list.highlighted = option_index_by_slug[self._editing.category_slug]
+
+        self._set_tx_type(self._tx_type)
+        amount_input = self.query_one("#log-amount", Input)
+        amount_input.focus()
+
+    def focus_stop(self, stop: str) -> None:
+        if stop == "toggle":
+            target_id = "#btn-expense" if self._tx_type == "expense" else "#btn-income"
+            self.query_one(target_id, Button).focus()
+        elif stop == "amount":
+            self.query_one("#log-amount", Input).focus()
+        elif stop == "category":
+            self.query_one("#log-category", CategoryOptionList).focus()
+        elif stop == "date":
+            self.query_one("#log-date", Input).focus()
+        elif stop == "note":
+            self.query_one("#log-note", Input).focus()
+        elif stop == "actions":
+            self.query_one("#btn-log-submit", Button).focus()
+
+    def on_key(self, event: events.Key) -> None:
+        focused = self.focused
+        if focused is None:
+            return
+        fid = focused.id
+
+        # Expense / Income toggle row
+        if fid in ("btn-expense", "btn-income"):
+            if event.key == "left":
+                event.stop()
+                event.prevent_default()
+                self._set_tx_type("expense")
+                self.query_one("#btn-expense", Button).focus()
+            elif event.key == "right":
+                event.stop()
+                event.prevent_default()
+                self._set_tx_type("income")
+                self.query_one("#btn-income", Button).focus()
+            elif event.key == "down":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("amount")
+            return
+
+        # Text Input rows (preserve Left/Right cursor editing!)
+        if fid == "log-amount":
+            if event.key == "up":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("toggle")
+            elif event.key == "down":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("category")
+            return
+
+        if fid == "log-date":
+            if event.key == "up":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("category")
+            elif event.key == "down":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("note")
+            return
+
+        if fid == "log-note":
+            if event.key == "up":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("date")
+            elif event.key == "down":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("actions")
+            return
+
+        # Cancel / Save action row
+        if fid in ("btn-log-cancel", "btn-log-submit"):
+            if event.key == "left":
+                event.stop()
+                event.prevent_default()
+                self.query_one("#btn-log-cancel", Button).focus()
+            elif event.key == "right":
+                event.stop()
+                event.prevent_default()
+                self.query_one("#btn-log-submit", Button).focus()
+            elif event.key == "up":
+                event.stop()
+                event.prevent_default()
+                self.focus_stop("note")
 
     def _set_tx_type(self, tx_type: TransactionType) -> None:
         self._tx_type = tx_type
@@ -90,12 +233,12 @@ class QuickLogModal(ModalScreen[Transaction | None]):
         if tx_type == "expense":
             btn_exp.add_class("type-btn-expense-active")
             btn_inc.remove_class("type-btn-income-active")
-            btn_submit.label = "Log Expense"
+            btn_submit.label = "Save Changes" if self._editing else "Log Expense"
             btn_submit.add_class("submit-expense")
         else:
             btn_exp.remove_class("type-btn-expense-active")
             btn_inc.add_class("type-btn-income-active")
-            btn_submit.label = "Log Income"
+            btn_submit.label = "Save Changes" if self._editing else "Log Income"
             btn_submit.remove_class("submit-expense")
 
     def action_toggle_type(self) -> None:
@@ -105,7 +248,7 @@ class QuickLogModal(ModalScreen[Transaction | None]):
         self.dismiss(None)
 
     def _selected_category_slug(self) -> str | None:
-        cat_list = self.query_one("#log-category", OptionList)
+        cat_list = self.query_one("#log-category", CategoryOptionList)
         idx = cat_list.highlighted
         if idx is not None and 0 <= idx < cat_list.option_count:
             option = cat_list.get_option_at_index(idx)
@@ -143,7 +286,7 @@ class QuickLogModal(ModalScreen[Transaction | None]):
                 self.query_one("#log-error", Static).update(str(exc))
                 return
             self.query_one("#log-error", Static).update("")
-            self.query_one("#log-category", OptionList).focus()
+            self.query_one("#log-category", CategoryOptionList).focus()
         elif event.input.id in ("log-note", "log-date"):
             self._submit()
 
@@ -173,13 +316,23 @@ class QuickLogModal(ModalScreen[Transaction | None]):
             return
 
         try:
-            tx = service.add_transaction(
-                raw_amount,
-                cat_slug,
-                tx_date=raw_date,
-                note=note,
-                tx_type=self._tx_type,
-            )
+            if self._editing is not None:
+                tx = service.edit_transaction(
+                    self._editing.id,
+                    amount=raw_amount,
+                    category=cat_slug,
+                    tx_date=raw_date,
+                    note=note,
+                    tx_type=self._tx_type,
+                )
+            else:
+                tx = service.add_transaction(
+                    raw_amount,
+                    cat_slug,
+                    tx_date=raw_date,
+                    note=note,
+                    tx_type=self._tx_type,
+                )
         except ValueError as exc:
             error_label.update(str(exc))
             if "amount" in str(exc).lower() or "vnd" in str(exc).lower():

@@ -81,19 +81,82 @@ Footer > .footer--highlight {
 }
 
 #hero-left {
-    width: 1fr;
+    width: 1.15fr;
     height: 100%;
     content-align: left middle;
     background: transparent;
 }
 
+#hero-title-row {
+    layout: horizontal;
+    height: 1;
+    width: auto;
+    background: transparent;
+}
+
 #hero-title {
+    width: auto;
     color: #F0F9FF;
     text-style: bold;
 }
 
+#hero-past-tag {
+    width: auto;
+    margin-left: 1;
+    padding: 0 1;
+    color: #FBBF24;
+    background: rgba(251, 191, 36, 0.16);
+    text-style: bold;
+}
+
+#hero-period-row {
+    layout: horizontal;
+    height: 1;
+    width: auto;
+    background: transparent;
+}
+
+.period-arrow {
+    width: 3;
+    height: 1;
+    content-align: center middle;
+    color: #38BDF8;
+    text-style: bold;
+    background: transparent;
+}
+
+.period-arrow:hover {
+    background: rgba(56, 189, 248, 0.24);
+    color: #F0F9FF;
+}
+
+.period-arrow.nav-disabled {
+    color: #33536B;
+}
+
+.period-arrow.nav-disabled:hover {
+    background: transparent;
+    color: #33536B;
+}
+
 #hero-period {
-    color: #7DA4BD;
+    width: auto;
+    color: #BAE6FD;
+}
+
+#btn-period-current {
+    width: auto;
+    height: 1;
+    margin-left: 1;
+    padding: 0 1;
+    color: #38BDF8;
+    background: rgba(56, 189, 248, 0.16);
+    text-style: bold;
+}
+
+#btn-period-current:hover {
+    background: rgba(56, 189, 248, 0.30);
+    color: #F0F9FF;
 }
 
 #hero-center {
@@ -249,11 +312,29 @@ VerticalScroll {
     margin-top: 1;
 }
 
+#transactions-panel:focus {
+    border: round #38BDF8;
+}
+
 .tx-row {
     layout: horizontal;
     height: 1;
     width: 1fr;
     background: transparent;
+}
+
+.tx-row:hover {
+    background: rgba(56, 189, 248, 0.10);
+}
+
+.tx-row-selected {
+    background: rgba(56, 189, 248, 0.22);
+}
+
+.tx-cursor {
+    width: 2;
+    color: #38BDF8;
+    text-style: bold;
 }
 
 .tx-date {
@@ -376,13 +457,13 @@ QuickLogModal {
     margin-bottom: 1;
 }
 
-#log-note-wrap {
-    width: 1.5fr;
+#log-date-wrap {
+    width: 1fr;
     margin-right: 1;
 }
 
-#log-date-wrap {
-    width: 1fr;
+#log-note-wrap {
+    width: 1.5fr;
 }
 
 #log-error {
@@ -522,6 +603,14 @@ QuickLogModal {
     align: left middle;
     background: transparent;
     padding: 0 1;
+}
+
+.split-row:focus {
+    background: rgba(56, 189, 248, 0.18);
+}
+
+.split-row:focus-within {
+    background: rgba(56, 189, 248, 0.14);
 }
 
 .split-toggle {

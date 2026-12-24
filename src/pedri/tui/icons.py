@@ -61,3 +61,11 @@ def category_icon(slug: str) -> str:
     use_nerd = os.environ.get("PEDRI_NERD_FONTS", "").strip() == "1"
     table = NERD_FONT_ICONS if use_nerd else CATEGORY_ICONS
     return table.get(slug, "•")
+
+
+def period_chevrons() -> tuple[str, str]:
+    """Return ``(prev_chevron, next_chevron)`` honoring ``PEDRI_NERD_FONTS=1``."""
+    use_nerd = os.environ.get("PEDRI_NERD_FONTS", "").strip() == "1"
+    if use_nerd:
+        return ("\uf053", "\uf054")
+    return ("‹", "›")

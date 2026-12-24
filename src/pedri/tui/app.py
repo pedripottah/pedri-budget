@@ -31,6 +31,12 @@ class PedriApp(App[None]):
     def on_mount(self) -> None:
         self.push_screen(HomeScreen())
 
+    def _get_home_screen(self) -> HomeScreen | None:
+        for screen in reversed(self.screen_stack):
+            if isinstance(screen, HomeScreen):
+                return screen
+        return None
+
     def _refresh_home_if_present(self) -> None:
         for screen in self.screen_stack:
             if isinstance(screen, HomeScreen):
@@ -39,7 +45,20 @@ class PedriApp(App[None]):
     def action_quick_log(self) -> None:
         if isinstance(self.screen, QuickLogModal):
             return
-        self.push_screen(QuickLogModal(), callback=self._on_tx_logged)
+        home = self._get_home_screen()
+        default_date = home.default_log_date if home is not None else None
+        self.push_screen(
+            QuickLogModal(default_date=default_date),
+            callback=self._on_tx_logged,
+        )
+
+    def open_edit_transaction(self, tx: Transaction) -> None:
+        if isinstance(self.screen, QuickLogModal):
+            return
+        self.push_screen(
+            QuickLogModal(editing=tx),
+            callback=self._on_tx_edited,
+        )
 
     def _on_tx_logged(self, tx: Transaction | None) -> None:
         if tx is None:
@@ -52,7 +71,20 @@ class PedriApp(App[None]):
             timeout=3,
         )
 
+    def _on_tx_edited(self, tx: Transaction | None) -> None:
+        if tx is None:
+            return
+        self._refresh_home_if_present()
+        sign = "+" if tx.tx_type == "income" else "-"
+        self.notify(
+            f"Updated {sign}{format_vnd(tx.amount_vnd)} · {tx.category_name}",
+            severity="information",
+            timeout=3,
+        )
+
     def action_undo_last(self) -> None:
+        if isinstance(self.screen, QuickLogModal):
+            return
         tx = service.undo_last_transaction()
         if tx is None:
             self.notify("Nothing to undo.", severity="warning", timeout=2)
@@ -72,6 +104,8 @@ class PedriApp(App[None]):
         self.push_screen(BudgetSplitsScreen())
 
     def action_show_home(self) -> None:
+        if isinstance(self.screen, QuickLogModal):
+            return
         while len(self.screen_stack) > 2:
             self.pop_screen()
         if len(self.screen_stack) > 1 and not isinstance(self.screen, HomeScreen):
@@ -79,6 +113,8 @@ class PedriApp(App[None]):
         self._refresh_home_if_present()
 
     def action_export_excel(self) -> None:
+        if isinstance(self.screen, QuickLogModal):
+            return
         try:
             path = exporter.export_to_excel()
         except ValueError as exc:

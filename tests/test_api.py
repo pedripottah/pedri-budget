@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import date
 from io import BytesIO
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from fastapi.testclient import TestClient
 from openpyxl import load_workbook
 
 from pedri.api.app import create_app
+from pedri.core import periods
 
 
 def _make_client(web_dist_dir: Path | None = None) -> TestClient:
@@ -259,3 +261,82 @@ def test_spa_fallback_and_unknown_api_404(tmp_path: Path) -> None:
     res_api_404 = client.get("/api/does-not-exist")
     assert res_api_404.status_code == 404
     assert res_api_404.json() == {"detail": "Not found"}
+
+
+def test_dashboard_period_navigation_month_clamping_and_comparison() -> None:
+    client = _make_client()
+    today = date.today()
+    curr_bounds = periods.get_period_bounds("monthly", today)
+    prev_bounds = periods.prev_period(curr_bounds)
+    prev2_bounds = periods.prev_period(prev_bounds)
+    prev_ym = prev_bounds.start.strftime("%Y-%m")
+
+    client.put("/api/budget", json={"amount": "10m", "period_type": "monthly"})
+
+    # Previous month: 1,000,000 expense (while 2 months ago has 0 expenses)
+    res_prev_tx = client.post(
+        "/api/transactions",
+        json={
+            "amount": "1m",
+            "category": "food-drink",
+            "tx_date": prev_bounds.start.isoformat(),
+            "note": "prev month rent share",
+        },
+    )
+    assert res_prev_tx.status_code == 201
+
+    # Current month: 800,000 expense (-20% vs previous month)
+    res_curr_tx = client.post(
+        "/api/transactions",
+        json={
+            "amount": "800k",
+            "category": "food-drink",
+            "tx_date": today.isoformat(),
+            "note": "current month groceries",
+        },
+    )
+    assert res_curr_tx.status_code == 201
+
+    # 1. Current period metadata & comparison
+    curr = client.get("/api/dashboard").json()
+    assert curr["period_offset"] == 0
+    assert curr["is_current_period"] is True
+    assert curr["can_go_next"] is False
+    assert curr["period_label"] == periods.format_period_label(curr_bounds)
+    assert curr["total_expense_vnd"] == 800_000
+    assert len(curr["recent_transactions"]) == 1
+    assert curr["comparison"]["prev_period_label"] == periods.format_period_label(prev_bounds)
+    assert curr["comparison"]["prev_expenses"] == 1_000_000
+    assert curr["comparison"]["expense_delta_vnd"] == -200_000
+    assert curr["comparison"]["expense_delta_pct"] == -20.0
+
+    # 2. Past period via ?offset=-1 (comparison against 2 months ago with 0 expenses -> pct None)
+    past = client.get("/api/dashboard?offset=-1").json()
+    assert past["period_offset"] == -1
+    assert past["is_current_period"] is False
+    assert past["can_go_next"] is True
+    assert past["period_start"] == prev_bounds.start.isoformat()
+    assert past["total_expense_vnd"] == 1_000_000
+    assert len(past["recent_transactions"]) == 1
+    assert past["comparison"]["prev_period_label"] == periods.format_period_label(prev2_bounds)
+    assert past["comparison"]["prev_expenses"] == 0
+    assert past["comparison"]["expense_delta_pct"] is None
+
+    # 3. Past period via ?month=YYYY-MM
+    by_month = client.get(f"/api/dashboard?month={prev_ym}").json()
+    assert by_month["period_offset"] == -1
+    assert by_month["period_start"] == prev_bounds.start.isoformat()
+
+    # 4. Future clamping for positive offset and future month
+    clamped_off = client.get("/api/dashboard?offset=5").json()
+    assert clamped_off["period_offset"] == 0
+    assert clamped_off["is_current_period"] is True
+    assert clamped_off["can_go_next"] is False
+
+    clamped_mon = client.get("/api/dashboard?month=2099-12").json()
+    assert clamped_mon["period_offset"] == 0
+    assert clamped_mon["is_current_period"] is True
+
+    # 5. Malformed month returns 400
+    bad_mon = client.get("/api/dashboard?month=not-a-month")
+    assert bad_mon.status_code == 400

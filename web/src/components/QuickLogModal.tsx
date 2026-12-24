@@ -17,6 +17,7 @@ interface QuickLogModalProps {
   open: boolean;
   categories: Category[];
   editing: Transaction | null;
+  defaultDate?: string;
   onClose: () => void;
   onSaved: (tx: Transaction, mode: "create" | "edit") => void;
 }
@@ -25,6 +26,7 @@ export function QuickLogModal({
   open,
   categories,
   editing,
+  defaultDate,
   onClose,
   onSaved,
 }: QuickLogModalProps) {
@@ -69,7 +71,7 @@ export function QuickLogModal({
       setAmountInput("");
       const firstActive = activeCategories[0] ?? categories[0];
       setSelectedSlug(firstActive?.slug ?? "food-drink");
-      setTxDate(todayIso());
+      setTxDate(defaultDate ?? todayIso());
       setNote("");
     }
     const timer = window.setTimeout(() => {
@@ -77,7 +79,7 @@ export function QuickLogModal({
       amountRef.current?.select();
     }, 30);
     return () => window.clearTimeout(timer);
-  }, [open, editing, activeCategories, categories]);
+  }, [open, editing, defaultDate, activeCategories, categories]);
 
   useEffect(() => {
     if (!open) return;
@@ -109,7 +111,7 @@ export function QuickLogModal({
         const updated = await updateTransaction(editing.id, {
           amount: trimmed,
           category: selectedSlug,
-          tx_date: txDate || todayIso(),
+          tx_date: txDate || defaultDate || todayIso(),
           note: note.trim(),
           tx_type: txType,
         });
@@ -118,7 +120,7 @@ export function QuickLogModal({
         const created = await createTransaction({
           amount: trimmed,
           category: selectedSlug,
-          tx_date: txDate || todayIso(),
+          tx_date: txDate || defaultDate || todayIso(),
           note: note.trim(),
           tx_type: txType,
         });

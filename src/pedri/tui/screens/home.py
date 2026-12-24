@@ -1,21 +1,65 @@
-"""Home Dashboard screen: Hero bar, Income vs. Expenses + Cashflow charts, category bars, and recent transactions."""
+"""Home Dashboard screen: Hero period selector, charts, category bars, and arrow-navigable recent transactions."""
 
 from __future__ import annotations
 
+from datetime import date
+
 from rich.text import Text
+from textual import events
 from textual.app import ComposeResult
+from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.message import Message
 from textual.screen import Screen
 from textual.widgets import Button, Footer, Static
 from textual_plotext import PlotextPlot
 
-from pedri.core import service
-from pedri.core.models import DailyCashflow, PeriodSummary, format_vnd, format_vnd_compact
-from pedri.tui.icons import category_icon
+from pedri.core import periods, service
+from pedri.core.models import (
+    DailyCashflow,
+    DashboardData,
+    Transaction,
+    format_vnd,
+    format_vnd_compact,
+)
+from pedri.tui.icons import category_icon, period_chevrons
 
 _EMERALD_RGB = (52, 211, 153)
 _EMERALD_DEEP_RGB = (16, 185, 129)
 _CORAL_RGB = (251, 113, 133)
+
+
+class PeriodActionPill(Static):
+    """Compact 1-line clickable control for hero period navigation."""
+
+    class Clicked(Message):
+        def __init__(self, control_id: str | None) -> None:
+            super().__init__()
+            self.control_id = control_id
+
+    def on_click(self, event: events.Click) -> None:
+        if self.has_class("nav-disabled"):
+            return
+        event.stop()
+        self.post_message(self.Clicked(self.id))
+
+
+class TransactionRow(Horizontal):
+    """Selectable transaction row inside Recent Transactions."""
+
+    class Clicked(Message):
+        def __init__(self, index: int) -> None:
+            super().__init__()
+            self.index = index
+
+    def __init__(self, *children: Static, index: int, tx_id: int, **kwargs: object) -> None:
+        super().__init__(*children, **kwargs)  # type: ignore[arg-type]
+        self.row_index = index
+        self.tx_id = tx_id
+
+    def on_click(self, event: events.Click) -> None:
+        event.stop()
+        self.post_message(self.Clicked(self.row_index))
 
 
 def _bucket_cashflow(series: list[DailyCashflow], is_weekly: bool) -> tuple[list[str], list[int], list[int]]:
@@ -27,7 +71,6 @@ def _bucket_cashflow(series: list[DailyCashflow], is_weekly: bool) -> tuple[list
             [d.expense_vnd for d in series],
         )
 
-    # Monthly view: group into 5 balanced buckets (1-6, 7-12, 13-18, 19-24, 25-end)
     ranges = [(0, 6), (6, 12), (12, 18), (18, 24), (24, len(series))]
     labels: list[str] = []
     incomes: list[int] = []
@@ -69,15 +112,74 @@ def _capsule_bar(spent: int, allocated: int, width: int = 14) -> Text:
     return bar
 
 
+def _format_comparison_badge(dash: DashboardData) -> str:
+    comp = dash.comparison
+    if comp.expense_delta_pct is None:
+        return ""
+    viewed_year = date.fromisoformat(dash.period_start).year
+    short_prev = periods.format_short_comparison_target(comp.prev_period_label, viewed_year)
+    abs_pct = abs(comp.expense_delta_pct)
+    pct_str = f"{int(abs_pct)}%" if abs_pct == int(abs_pct) else f"{abs_pct:.1f}%"
+    if comp.expense_delta_vnd < 0:
+        return f"  [#34D399]↓ {pct_str} vs {short_prev}[/]"
+    if comp.expense_delta_vnd > 0:
+        return f"  [#FB7185]↑ {pct_str} vs {short_prev}[/]"
+    return f"  [#7DA4BD]0% vs {short_prev}[/]"
+
+
 class HomeScreen(Screen[None]):
-    """Primary 3-zone translucent dashboard."""
+    """Primary 3-zone translucent dashboard with period browsing & transaction navigation."""
+
+    BINDINGS = [
+        Binding("left", "prev_period", "Prev Period", show=False),
+        Binding("right", "next_period", "Next Period", show=False),
+        Binding("0", "current_period", "Current Period", show=False),
+        Binding("up", "prev_tx", "Prev Entry", show=False),
+        Binding("down", "next_tx", "Next Entry", show=False),
+        Binding("enter", "edit_selected_tx", "Edit Entry", show=False),
+        Binding("x", "delete_selected_tx", "Delete Entry", show=False),
+        Binding("delete", "delete_selected_tx", "Delete Entry", show=False),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._period_offset: int = 0
+        self._dashboard: DashboardData | None = None
+        self._transactions: list[Transaction] = []
+        self._selected_tx_idx: int = 0
+        self._resumed_once: bool = False
+
+    @property
+    def period_offset(self) -> int:
+        return self._period_offset
+
+    @property
+    def default_log_date(self) -> str:
+        if self._dashboard is not None and not self._dashboard.is_current_period:
+            return self._dashboard.period_end
+        return date.today().isoformat()
 
     def compose(self) -> ComposeResult:
+        prev_chev, next_chev = period_chevrons()
         with Vertical(id="home-root"):
             with Horizontal(id="hero-bar"):
                 with Vertical(id="hero-left"):
-                    yield Static("pedri", id="hero-title")
-                    yield Static("", id="hero-period")
+                    with Horizontal(id="hero-title-row"):
+                        yield Static("pedri", id="hero-title")
+                        past_tag = Static("Past", id="hero-past-tag")
+                        past_tag.display = False
+                        yield past_tag
+                    with Horizontal(id="hero-period-row"):
+                        yield PeriodActionPill(prev_chev, id="btn-period-prev", classes="period-arrow")
+                        yield Static("", id="hero-period")
+                        yield PeriodActionPill(
+                            next_chev,
+                            id="btn-period-next",
+                            classes="period-arrow nav-disabled",
+                        )
+                        jump_btn = PeriodActionPill("[0: Current]", id="btn-period-current")
+                        jump_btn.display = False
+                        yield jump_btn
                 with Vertical(id="hero-center"):
                     yield Static("", id="hero-balance")
                     yield Static("", id="hero-io")
@@ -98,17 +200,23 @@ class HomeScreen(Screen[None]):
             with Horizontal(id="lower-row"):
                 cat_panel = VerticalScroll(id="categories-panel", classes="panel")
                 cat_panel.border_title = "Category Budgets"
+                cat_panel.can_focus = False
                 yield cat_panel
 
                 tx_panel = VerticalScroll(id="transactions-panel", classes="panel")
                 tx_panel.border_title = "Recent Transactions"
+                tx_panel.can_focus = True
                 yield tx_panel
         yield Footer()
 
     def on_mount(self) -> None:
         self.refresh_data()
+        self.query_one("#transactions-panel", VerticalScroll).focus()
 
     def on_screen_resume(self) -> None:
+        if not self._resumed_once:
+            self._resumed_once = True
+            return
         self.refresh_data()
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
@@ -117,51 +225,164 @@ class HomeScreen(Screen[None]):
         elif event.button.id == "btn-hero-export":
             self.app.action_export_excel()  # type: ignore[attr-defined]
 
+    def on_period_action_pill_clicked(self, event: PeriodActionPill.Clicked) -> None:
+        if event.control_id == "btn-period-prev":
+            self.action_prev_period()
+        elif event.control_id == "btn-period-next":
+            self.action_next_period()
+        elif event.control_id == "btn-period-current":
+            self.action_current_period()
+
+    def on_transaction_row_clicked(self, event: TransactionRow.Clicked) -> None:
+        if 0 <= event.index < len(self._transactions):
+            self._selected_tx_idx = event.index
+            self._apply_tx_selection(scroll=False)
+            self.query_one("#transactions-panel", VerticalScroll).focus()
+
+    def action_prev_period(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen):
+            return
+        self._period_offset -= 1
+        self._selected_tx_idx = 0
+        self.refresh_data()
+
+    def action_next_period(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen):
+            return
+        if self._period_offset >= 0:
+            return
+        self._period_offset = min(0, self._period_offset + 1)
+        self._selected_tx_idx = 0
+        self.refresh_data()
+
+    def action_current_period(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen):
+            return
+        if self._period_offset == 0:
+            return
+        self._period_offset = 0
+        self._selected_tx_idx = 0
+        self.refresh_data()
+
+    def action_prev_tx(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen) or not self._transactions:
+            return
+        self.query_one("#transactions-panel", VerticalScroll).focus()
+        if self._selected_tx_idx > 0:
+            self._selected_tx_idx -= 1
+        self._apply_tx_selection(scroll=True)
+
+    def action_next_tx(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen) or not self._transactions:
+            return
+        self.query_one("#transactions-panel", VerticalScroll).focus()
+        if self._selected_tx_idx < len(self._transactions) - 1:
+            self._selected_tx_idx += 1
+        self._apply_tx_selection(scroll=True)
+
+    def action_edit_selected_tx(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen):
+            return
+        if isinstance(self.focused, Button):
+            return
+        if not self._transactions or not (0 <= self._selected_tx_idx < len(self._transactions)):
+            return
+        tx = self._transactions[self._selected_tx_idx]
+        self.app.open_edit_transaction(tx)  # type: ignore[attr-defined]
+
+    def action_delete_selected_tx(self) -> None:
+        if not isinstance(self.app.screen, HomeScreen):
+            return
+        if not self._transactions or not (0 <= self._selected_tx_idx < len(self._transactions)):
+            return
+        tx = self._transactions[self._selected_tx_idx]
+        try:
+            deleted = service.delete_transaction(tx.id)
+        except ValueError as exc:
+            self.notify(str(exc), severity="error", timeout=3)
+            return
+        self.refresh_data()
+        self.notify(
+            f"Deleted {format_vnd(deleted.amount_vnd)} · {deleted.category_name}",
+            severity="information",
+            timeout=3,
+        )
+
     def refresh_data(self) -> None:
         """Reload all dashboard zones from pedri.core.service."""
-        summary = service.get_period_summary()
-        series = service.get_cashflow_series()
-        recent_txs = service.list_transactions(limit=25)
-
-        self._update_hero(summary)
-        self._update_in_out_chart(summary)
-        self._update_cashflow_chart(summary, series)
-        self._update_categories(summary)
-        self._update_transactions(recent_txs)
-
-    def _update_hero(self, summary: PeriodSummary) -> None:
-        period_widget = self.query_one("#hero-period", Static)
-        if summary.has_budget and summary.period_type:
-            p_label = summary.period_type.capitalize()
-            period_widget.update(f"{p_label}  {summary.period_start} – {summary.period_end}")
+        dash = service.get_dashboard(period_offset=self._period_offset, tx_limit=50)
+        self._dashboard = dash
+        self._period_offset = dash.period_offset
+        self._transactions = list(dash.recent_transactions)
+        if not self._transactions:
+            self._selected_tx_idx = 0
         else:
-            period_widget.update("No budget set · press b")
+            self._selected_tx_idx = max(0, min(self._selected_tx_idx, len(self._transactions) - 1))
+
+        self._update_hero(dash)
+        self._update_in_out_chart(dash)
+        self._update_cashflow_chart(dash)
+        self._update_categories(dash)
+        self._update_transactions(self._transactions)
+
+    def _update_hero(self, dash: DashboardData) -> None:
+        prev_chev, next_chev = period_chevrons()
+        self.query_one("#btn-period-prev", PeriodActionPill).update(prev_chev)
+        next_btn = self.query_one("#btn-period-next", PeriodActionPill)
+        next_btn.update(next_chev)
+        if dash.can_go_next:
+            next_btn.remove_class("nav-disabled")
+        else:
+            next_btn.add_class("nav-disabled")
+
+        title_widget = self.query_one("#hero-title", Static)
+        if dash.has_budget and dash.period_type:
+            title_widget.update(f"pedri · {dash.period_type.capitalize()}")
+        else:
+            title_widget.update("pedri")
+
+        past_tag = self.query_one("#hero-past-tag", Static)
+        jump_btn = self.query_one("#btn-period-current", PeriodActionPill)
+        is_past = not dash.is_current_period
+        past_tag.display = is_past
+        jump_btn.display = is_past
+
+        range_text = periods.format_period_range(dash.period_start, dash.period_end)
+        period_widget = self.query_one("#hero-period", Static)
+        if dash.has_budget:
+            period_widget.update(range_text)
+        else:
+            period_widget.update(f"{range_text} · press b")
 
         balance_widget = self.query_one("#hero-balance", Static)
-        balance_color = "#34D399" if summary.net_cashflow_vnd >= 0 else "#FB7185"
-        balance_text = Text(format_vnd(summary.net_cashflow_vnd), style=f"bold {balance_color}")
-        balance_widget.update(balance_text)
+        balance_color = "#34D399" if dash.net_cashflow_vnd >= 0 else "#FB7185"
+        balance_label = Text()
+        if is_past:
+            balance_label.append("Closed · ", style="#7DA4BD")
+        balance_label.append(format_vnd(dash.net_cashflow_vnd), style=f"bold {balance_color}")
+        balance_widget.update(balance_label)
 
         io_text = Text()
-        io_text.append(f"+{format_vnd_compact(summary.total_inflow_vnd)}", style="#34D399")
+        io_text.append(f"+{format_vnd_compact(dash.total_inflow_vnd)}", style="#34D399")
         io_text.append("  /  ", style="#7DA4BD")
-        io_text.append(f"-{format_vnd_compact(summary.total_expense_vnd)}", style="#FB7185")
+        io_text.append(f"-{format_vnd_compact(dash.total_expense_vnd)}", style="#FB7185")
         self.query_one("#hero-io", Static).update(io_text)
 
         saved_icon = category_icon("saved")
         self.query_one("#saved-badge", Static).update(
-            f"{saved_icon} Saved  {format_vnd(summary.cumulative_saved_vnd)}"
+            f"{saved_icon} Saved  {format_vnd(dash.cumulative_saved_vnd)}"
         )
 
-    def _update_in_out_chart(self, summary: PeriodSummary) -> None:
+    def _update_in_out_chart(self, dash: DashboardData) -> None:
         plot = self.query_one("#chart-in-out", PlotextPlot)
+        plot.border_title = f"Income vs. Expenses{_format_comparison_badge(dash)}"
         plt = plot.plt
         plt.clear_figure()
         plt.theme("textual-clear")
 
-        inflow = summary.total_inflow_vnd
-        expense = summary.total_expense_vnd
-        saved = summary.projected_saved_vnd
+        inflow = dash.total_inflow_vnd
+        expense = dash.total_expense_vnd
+        saved = dash.projected_saved_vnd
         max_val = max(inflow, expense, saved)
 
         plt.bar([1], [inflow], color=_EMERALD_RGB, width=0.55)
@@ -180,14 +401,14 @@ class HomeScreen(Screen[None]):
 
         plot.refresh()
 
-    def _update_cashflow_chart(self, summary: PeriodSummary, series: list[DailyCashflow]) -> None:
+    def _update_cashflow_chart(self, dash: DashboardData) -> None:
         plot = self.query_one("#chart-cashflow", PlotextPlot)
         plt = plot.plt
         plt.clear_figure()
         plt.theme("textual-clear")
 
-        is_weekly = summary.period_type == "weekly"
-        labels, incomes, expenses = _bucket_cashflow(series, is_weekly=is_weekly)
+        is_weekly = dash.period_type == "weekly"
+        labels, incomes, expenses = _bucket_cashflow(dash.cashflow_series, is_weekly=is_weekly)
         max_val = max([0, *incomes, *expenses])
 
         if labels:
@@ -209,16 +430,16 @@ class HomeScreen(Screen[None]):
 
         plot.refresh()
 
-    def _update_categories(self, summary: PeriodSummary) -> None:
+    def _update_categories(self, dash: DashboardData) -> None:
         panel = self.query_one("#categories-panel", VerticalScroll)
         panel.remove_children()
 
-        if not summary.has_budget:
+        if not dash.has_budget:
             panel.mount(Static("No budget configured — press b to set one.", classes="empty-state"))
             return
 
         rows: list[Horizontal] = []
-        for cs in summary.categories:
+        for cs in dash.categories:
             icon = category_icon(cs.category.slug)
             name = f"{icon} {cs.category.name}"
             if len(name) > 19:
@@ -239,7 +460,10 @@ class HomeScreen(Screen[None]):
             )
 
         saved_icon = category_icon("saved")
-        saved_nums = Text(f"{summary.unallocated_pct}%  {format_vnd_compact(summary.saved_allocated_vnd)}", style="bold #34D399")
+        saved_nums = Text(
+            f"{dash.unallocated_pct}%  {format_vnd_compact(dash.saved_allocated_vnd)}",
+            style="bold #34D399",
+        )
         rows.append(
             Horizontal(
                 Static(f"{saved_icon} Saved", classes="cat-name emerald bold"),
@@ -250,32 +474,58 @@ class HomeScreen(Screen[None]):
         )
         panel.mount(*rows)
 
-    def _update_transactions(self, transactions: list) -> None:
+    def _update_transactions(self, transactions: list[Transaction]) -> None:
         panel = self.query_one("#transactions-panel", VerticalScroll)
+        for child in list(panel.children):
+            child.add_class("removing")
         panel.remove_children()
 
         if not transactions:
-            panel.mount(Static("No transactions yet — press a to log.", classes="empty-state"))
+            panel.border_title = "Recent Transactions"
+            panel.mount(Static("No transactions in this period — press a to log.", classes="empty-state"))
             return
 
-        rows: list[Horizontal] = []
-        for tx in transactions:
+        panel.border_title = "Recent Transactions  [#7DA4BD]↑↓ select · Enter edit · x del[/]"
+        rows: list[TransactionRow] = []
+        for idx, tx in enumerate(transactions):
+            selected = idx == self._selected_tx_idx
             icon = category_icon(tx.category_slug)
             cat_label = f"{icon} {tx.category_name}"
             if len(cat_label) > 18:
                 cat_label = cat_label[:17] + "…"
             short_date = tx.tx_date[5:]  # MM-DD
-            note = tx.note[:20] + "…" if len(tx.note) > 20 else tx.note
+            note = tx.note[:18] + "…" if len(tx.note) > 18 else tx.note
             is_income = tx.tx_type == "income"
             sign = "+" if is_income else "-"
             amt_class = "tx-amount emerald" if is_income else "tx-amount coral"
+            row_cls = "tx-row tx-row-selected" if selected else "tx-row"
+            cursor_glyph = "▸ " if selected else "  "
             rows.append(
-                Horizontal(
+                TransactionRow(
+                    Static(cursor_glyph, classes="tx-cursor"),
                     Static(short_date, classes="tx-date"),
                     Static(cat_label, classes="tx-cat"),
                     Static(note, classes="tx-note"),
                     Static(f"{sign}{format_vnd(tx.amount_vnd)}", classes=amt_class),
-                    classes="tx-row",
+                    index=idx,
+                    tx_id=tx.id,
+                    classes=row_cls,
                 )
             )
         panel.mount(*rows)
+
+    def _apply_tx_selection(self, *, scroll: bool = True) -> None:
+        panel = self.query_one("#transactions-panel", VerticalScroll)
+        for row in panel.query(TransactionRow):
+            if row.has_class("removing"):
+                continue
+            is_sel = row.row_index == self._selected_tx_idx
+            cursor = row.query_one(".tx-cursor", Static)
+            if is_sel:
+                row.add_class("tx-row-selected")
+                cursor.update("▸ ")
+                if scroll:
+                    row.scroll_visible(animate=False)
+            else:
+                row.remove_class("tx-row-selected")
+                cursor.update("  ")

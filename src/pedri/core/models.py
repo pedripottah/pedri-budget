@@ -170,6 +170,26 @@ class SavingsEntry(BaseModel):
     closed_at: str
 
 
+class PeriodSnapshot(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    period_type: PeriodType
+    period_start: str
+    period_end: str
+    budget_amount: int
+    splits: dict[str, int]
+    updated_at: str
+
+
+class PeriodComparison(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    prev_period_label: str
+    prev_expenses: int
+    expense_delta_vnd: int
+    expense_delta_pct: float | None
+
+
 class CategorySummary(BaseModel):
     model_config = ConfigDict(frozen=True)
 
@@ -188,6 +208,10 @@ class PeriodSummary(BaseModel):
     period_type: PeriodType | None
     period_start: str
     period_end: str
+    period_offset: int
+    period_label: str
+    is_current_period: bool
+    can_go_next: bool
     base_budget_vnd: int
     extra_income_vnd: int
     total_inflow_vnd: int
@@ -198,6 +222,7 @@ class PeriodSummary(BaseModel):
     saved_allocated_vnd: int
     cumulative_saved_vnd: int
     transaction_count: int
+    comparison: PeriodComparison
     categories: list[CategorySummary]
 
 
@@ -209,3 +234,32 @@ class DailyCashflow(BaseModel):
     income_vnd: int
     expense_vnd: int
     net_vnd: int
+
+
+class DashboardData(BaseModel):
+    model_config = ConfigDict(frozen=True)
+
+    has_budget: bool
+    period_type: PeriodType | None
+    period_start: str
+    period_end: str
+    period_offset: int
+    period_label: str
+    is_current_period: bool
+    can_go_next: bool
+    base_budget_vnd: int
+    extra_income_vnd: int
+    total_inflow_vnd: int
+    total_expense_vnd: int
+    net_cashflow_vnd: int
+    remaining_budget_vnd: int
+    projected_saved_vnd: int
+    unallocated_pct: int
+    saved_allocated_vnd: int
+    cumulative_saved_vnd: int
+    transaction_count: int
+    comparison: PeriodComparison
+    categories: list[CategorySummary]
+    cashflow_series: list[DailyCashflow]
+    savings_history: list[SavingsEntry]
+    recent_transactions: list[Transaction]

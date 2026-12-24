@@ -15,10 +15,8 @@ from pedri.core import exporter, service
 from pedri.core.models import (
     BudgetConfig,
     Category,
-    CategorySummary,
-    DailyCashflow,
+    DashboardData,
     PeriodType,
-    SavingsEntry,
     Transaction,
     TransactionType,
 )
@@ -28,28 +26,7 @@ VndInput = StrictInt | StrictStr
 router = APIRouter()
 
 
-class DashboardResponse(BaseModel):
-    model_config = ConfigDict(frozen=True)
-
-    has_budget: bool
-    period_type: PeriodType | None
-    period_start: str
-    period_end: str
-    base_budget_vnd: int
-    extra_income_vnd: int
-    total_inflow_vnd: int
-    total_expense_vnd: int
-    net_cashflow_vnd: int
-    remaining_budget_vnd: int
-    projected_saved_vnd: int
-    unallocated_pct: int
-    saved_allocated_vnd: int
-    cumulative_saved_vnd: int
-    transaction_count: int
-    categories: list[CategorySummary]
-    cashflow_series: list[DailyCashflow]
-    savings_history: list[SavingsEntry]
-    recent_transactions: list[Transaction]
+DashboardResponse = DashboardData
 
 
 class TransactionCreateRequest(BaseModel):
@@ -130,32 +107,11 @@ def _resolve_category_ref_to_slug(ref: str) -> str:
 
 
 @router.get("/dashboard", response_model=DashboardResponse)
-def get_dashboard() -> DashboardResponse:
-    summary = service.get_period_summary()
-    cashflow_series = service.get_cashflow_series()
-    savings_history = service.get_savings_history()
-    recent_transactions = service.list_transactions(limit=50)
-    return DashboardResponse(
-        has_budget=summary.has_budget,
-        period_type=summary.period_type,
-        period_start=summary.period_start,
-        period_end=summary.period_end,
-        base_budget_vnd=summary.base_budget_vnd,
-        extra_income_vnd=summary.extra_income_vnd,
-        total_inflow_vnd=summary.total_inflow_vnd,
-        total_expense_vnd=summary.total_expense_vnd,
-        net_cashflow_vnd=summary.net_cashflow_vnd,
-        remaining_budget_vnd=summary.net_cashflow_vnd,
-        projected_saved_vnd=summary.projected_saved_vnd,
-        unallocated_pct=summary.unallocated_pct,
-        saved_allocated_vnd=summary.saved_allocated_vnd,
-        cumulative_saved_vnd=summary.cumulative_saved_vnd,
-        transaction_count=summary.transaction_count,
-        categories=summary.categories,
-        cashflow_series=cashflow_series,
-        savings_history=savings_history,
-        recent_transactions=recent_transactions,
-    )
+def get_dashboard(offset: int = 0, month: str | None = None) -> DashboardResponse:
+    try:
+        return service.get_dashboard(period_offset=offset, month=month, tx_limit=50)
+    except ValueError as exc:
+        _raise_http_error(exc)
 
 
 @router.post("/transactions", response_model=Transaction, status_code=status.HTTP_201_CREATED)

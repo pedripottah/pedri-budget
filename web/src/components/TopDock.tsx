@@ -1,16 +1,19 @@
 import type { MouseEvent as ReactMouseEvent } from "react";
 import { AnimatePresence, motion, useReducedMotion } from "motion/react";
 import {
+  ChevronLeft,
+  ChevronRight,
   Download,
   Moon,
   PiggyBank,
   Plus,
+  RotateCcw,
   SlidersHorizontal,
   Sun,
 } from "lucide-react";
 import type { DashboardData, ThemeMode } from "../types";
 import { formatPeriodRange } from "../lib/vnd";
-import { MORPH_TRANSITION } from "../lib/motion";
+import { EASE_OUT, MORPH_TRANSITION } from "../lib/motion";
 import { AnimatedVnd } from "./AnimatedVnd";
 import uclStarballIcon from "../assets/ucl-starball.png";
 
@@ -18,6 +21,9 @@ interface TopDockProps {
   data: DashboardData | null;
   theme: ThemeMode;
   exporting: boolean;
+  onPrevPeriod: () => void;
+  onNextPeriod: () => void;
+  onJumpCurrent: () => void;
   onToggleTheme: (event: ReactMouseEvent<HTMLButtonElement>) => void;
   onOpenLog: () => void;
   onOpenBudget: () => void;
@@ -53,6 +59,9 @@ export function TopDock({
   data,
   theme,
   exporting,
+  onPrevPeriod,
+  onNextPeriod,
+  onJumpCurrent,
   onToggleTheme,
   onOpenLog,
   onOpenBudget,
@@ -62,6 +71,8 @@ export function TopDock({
   const prefersReduced = useReducedMotion();
   const remaining = data ? data.remaining_budget_vnd : 0;
   const isPositive = remaining >= 0;
+  const isPast = Boolean(data && !data.is_current_period);
+  const canGoNext = Boolean(data?.can_go_next);
   const periodLabel = !data?.has_budget
     ? "No budget set"
     : data.period_type === "weekly"
@@ -70,13 +81,20 @@ export function TopDock({
   const rangeLabel = data
     ? formatPeriodRange(data.period_start, data.period_end)
     : "";
+  const heroCaption = isPast
+    ? data?.has_budget
+      ? "Period balance · Closed"
+      : "Closed · Net"
+    : data?.has_budget
+      ? "Remaining budget"
+      : "Net cashflow";
   const themeMeta = THEME_LABELS[theme];
   const brandRing = BRAND_MARK_RING[theme];
 
   return (
     <header className="glass-dock relative z-10 px-4 py-3.5 sm:px-6 sm:py-4">
       <div className="flex flex-col gap-4 lg:flex-row lg:items-center lg:justify-between">
-        {/* Left: Brand + Period */}
+        {/* Left: Brand + Tactile Period Stepper */}
         <div className="flex items-center gap-3">
           <img
             src="/pedri.png"
@@ -87,28 +105,102 @@ export function TopDock({
             className="h-9 w-9 shrink-0 select-none rounded-full object-cover"
             style={brandRing}
           />
-          <div>
-            <div className="text-[1.05rem] font-extrabold leading-tight tracking-[-0.02em]">
-              pedri
+          <div className="min-w-0">
+            <div className="flex items-center gap-2">
+              <span className="text-[1.05rem] font-extrabold leading-tight tracking-[-0.02em]">
+                pedri
+              </span>
+              <span
+                className="text-xs font-medium"
+                style={{ color: "var(--text-muted)" }}
+              >
+                {periodLabel}
+              </span>
             </div>
-            <div
-              className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs font-medium"
-              style={{ color: "var(--text-secondary)" }}
-            >
-              <span>{periodLabel}</span>
-              {rangeLabel && (
-                <>
-                  <span style={{ color: "var(--text-muted)" }} aria-hidden="true">
-                    /
-                  </span>
-                  <span style={{ color: "var(--text-muted)" }}>{rangeLabel}</span>
-                </>
-              )}
+
+            <div className="mt-1 flex flex-wrap items-center gap-1.5">
+              <div
+                className="inline-flex items-center gap-1 rounded-full px-1 py-0.5"
+                style={{
+                  background: "var(--control-bg)",
+                  border: "1px solid var(--control-border)",
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={onPrevPeriod}
+                  disabled={!data}
+                  className="press-pill inline-flex h-5 w-5 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-40"
+                  style={{
+                    color: "var(--text-secondary)",
+                    cursor: data ? "pointer" : "not-allowed",
+                  }}
+                  aria-label="Previous period (Left arrow)"
+                  title="Previous period (←)"
+                >
+                  <ChevronLeft size={13} strokeWidth={2.4} aria-hidden="true" />
+                </button>
+
+                <span
+                  className="money select-none px-1 text-xs font-semibold"
+                  style={{ color: "var(--text-primary)" }}
+                >
+                  {rangeLabel || "—"}
+                </span>
+
+                <button
+                  type="button"
+                  onClick={onNextPeriod}
+                  disabled={!canGoNext}
+                  className="press-pill inline-flex h-5 w-5 items-center justify-center rounded-full disabled:cursor-not-allowed disabled:opacity-35"
+                  style={{
+                    color: canGoNext ? "var(--text-secondary)" : "var(--text-muted)",
+                    cursor: canGoNext ? "pointer" : "not-allowed",
+                  }}
+                  aria-label="Next period (Right arrow)"
+                  title={canGoNext ? "Next period (→)" : "Already on current period"}
+                >
+                  <ChevronRight size={13} strokeWidth={2.4} aria-hidden="true" />
+                </button>
+              </div>
+
+              <AnimatePresence initial={false}>
+                {isPast && (
+                  <motion.button
+                    key="jump-current-pill"
+                    type="button"
+                    onClick={onJumpCurrent}
+                    initial={
+                      prefersReduced
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.95 }
+                    }
+                    animate={{ opacity: 1, scale: 1 }}
+                    exit={
+                      prefersReduced
+                        ? { opacity: 0 }
+                        : { opacity: 0, scale: 0.95 }
+                    }
+                    transition={{ duration: 0.16, ease: EASE_OUT }}
+                    className="press-pill inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[0.7rem] font-bold"
+                    style={{
+                      background: "var(--aqua-soft)",
+                      border: "1px solid var(--control-border)",
+                      color: "var(--aqua-text)",
+                      cursor: "pointer",
+                    }}
+                    title="Jump to current period (0)"
+                  >
+                    <RotateCcw size={10} strokeWidth={2.5} aria-hidden="true" />
+                    <span>Current</span>
+                  </motion.button>
+                )}
+              </AnimatePresence>
             </div>
           </div>
         </div>
 
-        {/* Center: Hero Remaining Budget */}
+        {/* Center: Hero Period Balance */}
         <div
           className="flex items-baseline justify-between gap-4 border-y py-2.5 lg:flex-col lg:items-center lg:justify-center lg:gap-0.5 lg:border-y-0 lg:py-0"
           style={{ borderColor: "var(--divider)" }}
@@ -117,7 +209,7 @@ export function TopDock({
             className="text-xs font-medium"
             style={{ color: "var(--text-muted)" }}
           >
-            {data?.has_budget ? "Remaining budget" : "Net cashflow"}
+            {heroCaption}
           </span>
           <div
             className="money text-2xl font-extrabold leading-none tracking-[-0.03em] sm:text-[1.9rem]"

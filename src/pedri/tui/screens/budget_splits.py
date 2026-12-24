@@ -1,16 +1,29 @@
-"""Budget & Splits screen: configure weekly/monthly budget, toggle 19 presets, adjust % splits."""
+"""Budget & Splits screen: configure weekly/monthly budget, toggle 19 presets, adjust % splits with arrow navigation."""
 
 from __future__ import annotations
 
+from textual import events
 from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import Screen
+from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Static, Switch
 
 from pedri.core import service
 from pedri.core.models import Category, PeriodType, format_vnd, parse_vnd
 from pedri.tui.icons import category_icon
+
+
+class SplitCategoryRow(Horizontal):
+    """Focusable category row supporting Space/Enter toggle and ←/→ percentage nudges."""
+
+    can_focus = True
+
+    def __init__(self, *children: Widget, slug: str, row_index: int, **kwargs: object) -> None:
+        super().__init__(*children, **kwargs)  # type: ignore[arg-type]
+        self.slug = slug
+        self.row_index = row_index
 
 
 class BudgetSplitsScreen(Screen[None]):
@@ -40,9 +53,13 @@ class BudgetSplitsScreen(Screen[None]):
             yield Static("", id="split-summary")
 
             splits_panel = Vertical(id="splits-panel")
-            splits_panel.border_title = "Categories & Percentage Splits (unallocated → Saved)"
+            splits_panel.border_title = (
+                "Categories & Percentage Splits (↑↓ rows · ←→ ±1% · Shift+←→ ±5% · Space toggle)"
+            )
             with splits_panel:
-                yield VerticalScroll(id="splits-list")
+                splits_scroll = VerticalScroll(id="splits-list")
+                splits_scroll.can_focus = False
+                yield splits_scroll
 
             with Horizontal(id="budget-actions"):
                 yield Button("Save Splits", id="btn-save-splits")
@@ -51,9 +68,152 @@ class BudgetSplitsScreen(Screen[None]):
 
     async def on_mount(self) -> None:
         await self._load_state()
+        self._focus_active_cadence()
 
     def action_go_home(self) -> None:
         self.app.action_show_home()  # type: ignore[attr-defined]
+
+    def _focus_active_cadence(self) -> None:
+        btn_id = "#btn-period-weekly" if self._period_type == "weekly" else "#btn-period-monthly"
+        self.query_one(btn_id, Button).focus()
+
+    def _focus_category_row(self, index: int) -> None:
+        if not self._categories or not (0 <= index < len(self._categories)):
+            return
+        slug = self._categories[index].slug
+        row = self.query_one(f"#cat-row-{slug}", SplitCategoryRow)
+        row.focus()
+        row.scroll_visible(animate=False)
+
+    def _resolve_focused_cat_index(self, focused: Widget) -> int | None:
+        if isinstance(focused, SplitCategoryRow):
+            return focused.row_index
+        fid = focused.id or ""
+        for prefix in ("toggle-", "pct-"):
+            if fid.startswith(prefix):
+                slug = fid.removeprefix(prefix)
+                for idx, cat in enumerate(self._categories):
+                    if cat.slug == slug:
+                        return idx
+        return None
+
+    def _nudge_split(self, slug: str, delta: int) -> None:
+        toggle = self.query_one(f"#toggle-{slug}", Switch)
+        if not toggle.value:
+            return
+        pct_input = self.query_one(f"#pct-{slug}", Input)
+        raw = pct_input.value.strip().rstrip("%")
+        current = int(raw) if raw.isdigit() else 0
+        updated = max(0, min(100, current + delta))
+        pct_input.value = str(updated)
+        self._refresh_live_summary()
+
+    def _toggle_row_category(self, slug: str) -> None:
+        toggle = self.query_one(f"#toggle-{slug}", Switch)
+        toggle.value = not toggle.value
+
+    def on_key(self, event: events.Key) -> None:
+        focused = self.focused
+        if focused is None:
+            return
+        fid = focused.id or ""
+
+        # 1. Cadence toggle row
+        if fid in ("btn-period-weekly", "btn-period-monthly"):
+            if event.key == "left":
+                event.stop()
+                event.prevent_default()
+                self._period_type = "weekly"
+                self._sync_period_buttons()
+                self.query_one("#btn-period-weekly", Button).focus()
+            elif event.key == "right":
+                event.stop()
+                event.prevent_default()
+                self._period_type = "monthly"
+                self._sync_period_buttons()
+                self.query_one("#btn-period-monthly", Button).focus()
+            elif event.key == "down":
+                event.stop()
+                event.prevent_default()
+                self.query_one("#budget-amount", Input).focus()
+            return
+
+        # 2. Budget amount input / Save Budget button
+        if fid in ("budget-amount", "btn-save-budget"):
+            if event.key == "up":
+                event.stop()
+                event.prevent_default()
+                self._focus_active_cadence()
+            elif event.key == "down":
+                event.stop()
+                event.prevent_default()
+                self._focus_category_row(0)
+            return
+
+        # 3. 19 Category Split & Toggle rows (row, Switch, or numeric Input)
+        cat_idx = self._resolve_focused_cat_index(focused)
+        if cat_idx is not None:
+            slug = self._categories[cat_idx].slug
+            if event.key == "up":
+                event.stop()
+                event.prevent_default()
+                if cat_idx == 0:
+                    self.query_one("#budget-amount", Input).focus()
+                else:
+                    self._focus_category_row(cat_idx - 1)
+                return
+            if event.key == "down":
+                event.stop()
+                event.prevent_default()
+                if cat_idx >= len(self._categories) - 1:
+                    self.query_one("#btn-save-splits", Button).focus()
+                else:
+                    self._focus_category_row(cat_idx + 1)
+                return
+
+            # Preserve normal Left/Right cursor editing inside numeric Input
+            if isinstance(focused, Input):
+                return
+
+            if event.key == "left":
+                event.stop()
+                event.prevent_default()
+                self._nudge_split(slug, -1)
+            elif event.key == "right":
+                event.stop()
+                event.prevent_default()
+                self._nudge_split(slug, 1)
+            elif event.key == "shift+left":
+                event.stop()
+                event.prevent_default()
+                self._nudge_split(slug, -5)
+            elif event.key == "shift+right":
+                event.stop()
+                event.prevent_default()
+                self._nudge_split(slug, 5)
+            elif event.key in ("space", "enter") and isinstance(focused, SplitCategoryRow):
+                event.stop()
+                event.prevent_default()
+                self._toggle_row_category(slug)
+            return
+
+        # 4. Bottom Save Splits / Home actions
+        if fid in ("btn-save-splits", "btn-budget-home"):
+            if event.key == "left":
+                event.stop()
+                event.prevent_default()
+                self.query_one("#btn-save-splits", Button).focus()
+            elif event.key == "right":
+                event.stop()
+                event.prevent_default()
+                self.query_one("#btn-budget-home", Button).focus()
+            elif event.key == "up":
+                event.stop()
+                event.prevent_default()
+                if self._categories:
+                    self._focus_category_row(len(self._categories) - 1)
+                else:
+                    self.query_one("#budget-amount", Input).focus()
 
     async def _load_state(self) -> None:
         cfg = service.get_budget()
@@ -74,13 +234,13 @@ class BudgetSplitsScreen(Screen[None]):
         scroll = self.query_one("#splits-list", VerticalScroll)
         await scroll.remove_children()
 
-        rows: list[Horizontal] = []
-        for cat in self._categories:
+        rows: list[SplitCategoryRow] = []
+        for idx, cat in enumerate(self._categories):
             name_cls = "split-name" if cat.is_active else "split-name split-name-inactive"
             alloc = (self._base_budget_vnd * cat.allocation_pct) // 100 if cat.is_active else 0
             alloc_text = format_vnd(alloc) if cat.is_active and self._base_budget_vnd > 0 else "—"
             rows.append(
-                Horizontal(
+                SplitCategoryRow(
                     Switch(value=cat.is_active, id=f"toggle-{cat.slug}", classes="split-toggle"),
                     Static(f"{category_icon(cat.slug)}  {cat.name}", id=f"name-{cat.slug}", classes=name_cls),
                     Input(
@@ -91,6 +251,8 @@ class BudgetSplitsScreen(Screen[None]):
                     ),
                     Static("%", classes="split-pct-unit"),
                     Static(alloc_text, id=f"alloc-{cat.slug}", classes="split-alloc"),
+                    slug=cat.slug,
+                    row_index=idx,
                     id=f"cat-row-{cat.slug}",
                     classes="split-row",
                 )
@@ -186,6 +348,10 @@ class BudgetSplitsScreen(Screen[None]):
         elif event.button.id == "btn-budget-home":
             self.action_go_home()
 
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        if event.input.id == "budget-amount":
+            self._save_budget()
+
     def on_switch_changed(self, event: Switch.Changed) -> None:
         if not event.switch.id or not event.switch.id.startswith("toggle-"):
             return
@@ -261,7 +427,6 @@ class BudgetSplitsScreen(Screen[None]):
             return
 
         try:
-            # First persist toggles that changed, then replace splits atomically.
             for cat in self._categories:
                 if desired_active[cat.slug] != cat.is_active:
                     service.set_category_active(cat.slug, desired_active[cat.slug])

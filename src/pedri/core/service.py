@@ -1,13 +1,16 @@
 """Single-source-of-truth service layer for pedri.
 
-All budget math, category splits, transaction CRUD, Saved sweeps, and backups live here.
+All budget math, category splits, period snapshots, transaction CRUD, Saved sweeps,
+period-over-period comparisons, and backups live here.
 """
 
 from __future__ import annotations
 
+import re
 import sqlite3
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
+from typing import Final
 
 from pedri.core import periods
 from pedri.core.db import db_session, get_db_path
@@ -16,6 +19,8 @@ from pedri.core.models import (
     Category,
     CategorySummary,
     DailyCashflow,
+    DashboardData,
+    PeriodComparison,
     PeriodSummary,
     PeriodType,
     SavingsEntry,
@@ -23,6 +28,8 @@ from pedri.core.models import (
     TransactionType,
     parse_vnd,
 )
+
+_MONTH_RE: Final[re.Pattern[str]] = re.compile(r"^(\d{4})-(0[1-9]|1[0-2])$")
 
 
 def _utc_now_iso() -> str:
@@ -40,6 +47,18 @@ def _parse_iso_date(value: date | str | None, *, default_today: bool = False) ->
         except ValueError as exc:
             raise ValueError(f"Invalid date {value!r}; expected YYYY-MM-DD.") from exc
     raise ValueError(f"Unsupported date type: {type(value).__name__}.")
+
+
+def _parse_month_ym(raw: str) -> tuple[int, int]:
+    cleaned = raw.strip()
+    match = _MONTH_RE.match(cleaned)
+    if not match:
+        raise ValueError(f"Invalid month {raw!r}; expected YYYY-MM.")
+    year = int(match.group(1))
+    month = int(match.group(2))
+    if year < 1:
+        raise ValueError(f"Invalid month {raw!r}; expected YYYY-MM.")
+    return year, month
 
 
 def _validate_period_type(period_type: str) -> PeriodType:
@@ -122,6 +141,26 @@ def _fetch_transaction_by_id(conn: sqlite3.Connection, tx_id: int) -> Transactio
     return _row_to_transaction(row) if row is not None else None
 
 
+def _sync_current_snapshot_if_budget_set(
+    conn: sqlite3.Connection,
+    *,
+    as_of: date | None = None,
+    close_before_sync: bool = False,
+) -> None:
+    """Upsert ``period_snapshots`` for the active period whenever budget/splits change."""
+    budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+    if budget_row is None:
+        return
+    period_type: PeriodType = budget_row["period_type"]
+    base_budget_vnd = int(budget_row["base_budget_vnd"])
+    active_from = date.fromisoformat(str(budget_row["active_from"]))
+    ref_date = as_of if as_of is not None else max(date.today(), active_from)
+    if close_before_sync:
+        periods.close_completed_periods(conn, as_of=ref_date)
+    bounds = periods.get_period_bounds(period_type, ref_date)
+    periods.upsert_period_snapshot(conn, bounds, base_budget_vnd)
+
+
 # ---------------------------------------------------------------------------
 # Budget configuration
 # ---------------------------------------------------------------------------
@@ -143,7 +182,8 @@ def set_budget(
 ) -> BudgetConfig:
     """Set or update the weekly/monthly base budget (in VND).
 
-    Sweeps any completed periods under the previous budget config first.
+    Sweeps any completed periods under the previous budget config first and
+    records a snapshot for the active period.
     """
     amount_vnd = parse_vnd(amount)
     if amount_vnd <= 0:
@@ -167,6 +207,7 @@ def set_budget(
             """,
             (valid_period, amount_vnd, bounds.start.isoformat(), now_iso),
         )
+        periods.upsert_period_snapshot(conn, bounds, amount_vnd)
         row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
         assert row is not None
         return _row_to_budget(row)
@@ -251,13 +292,21 @@ def set_category_active(
     category: str,
     active: bool,
     *,
+    as_of: date | None = None,
     db_path: Path | str | None = None,
 ) -> Category:
     """Activate or deactivate a non-system preset category.
 
     Deactivating a category automatically clears its ``allocation_pct`` to 0.
+    Updates the current period snapshot when a budget is configured.
     """
     with db_session(db_path) as conn:
+        budget_row = conn.execute("SELECT active_from FROM budget_config WHERE id = 1").fetchone()
+        if budget_row is not None:
+            active_from = date.fromisoformat(str(budget_row["active_from"]))
+            ref_date = as_of if as_of is not None else max(date.today(), active_from)
+            periods.close_completed_periods(conn, as_of=ref_date)
+
         cat = resolve_category(conn, category, include_system=False)
         if active:
             conn.execute("UPDATE categories SET is_active = 1 WHERE id = ?", (cat.id,))
@@ -266,6 +315,7 @@ def set_category_active(
                 "UPDATE categories SET is_active = 0, allocation_pct = 0 WHERE id = ?",
                 (cat.id,),
             )
+        _sync_current_snapshot_if_budget_set(conn, as_of=as_of)
         row = conn.execute("SELECT * FROM categories WHERE id = ?", (cat.id,)).fetchone()
         assert row is not None
         return _row_to_category(row)
@@ -290,15 +340,22 @@ def set_splits(
     splits: dict[str, int],
     *,
     replace: bool = False,
+    as_of: date | None = None,
     db_path: Path | str | None = None,
 ) -> tuple[list[Category], int]:
-    """Set category budget percentage splits.
+    """Set category budget percentage splits and persist the current period snapshot.
 
     Validates that each percentage is an integer in ``[0, 100]``, rejects assigning
     ``> 0%`` to inactive categories, rejects the system ``Saved`` category, and
     ensures the resulting sum is ``<= 100%``. Unallocated percentage becomes ``Saved``.
     """
     with db_session(db_path) as conn:
+        budget_row = conn.execute("SELECT active_from FROM budget_config WHERE id = 1").fetchone()
+        if budget_row is not None:
+            active_from = date.fromisoformat(str(budget_row["active_from"]))
+            ref_date = as_of if as_of is not None else max(date.today(), active_from)
+            periods.close_completed_periods(conn, as_of=ref_date)
+
         active_rows = conn.execute(
             "SELECT * FROM categories WHERE is_active = 1 AND is_system = 0 ORDER BY sort_order, id"
         ).fetchall()
@@ -334,11 +391,12 @@ def set_splits(
             "UPDATE categories SET allocation_pct = ? WHERE id = ?",
             [(pct, cid) for cid, pct in target_pcts.items()],
         )
+        _sync_current_snapshot_if_budget_set(conn, as_of=as_of)
         return _get_splits_in_conn(conn)
 
 
 # ---------------------------------------------------------------------------
-# Transactions CRUD & Undo
+# Transactions CRUD & Undo (with past-period Saved reconciliation)
 # ---------------------------------------------------------------------------
 
 
@@ -351,7 +409,7 @@ def add_transaction(
     tx_type: TransactionType = "expense",
     db_path: Path | str | None = None,
 ) -> Transaction:
-    """Log an expense (default) or income transaction."""
+    """Log an expense (default) or income transaction and reconcile closed period savings."""
     amount_vnd = parse_vnd(amount)
     if amount_vnd <= 0:
         raise ValueError("Transaction amount must be greater than 0 VND.")
@@ -360,6 +418,7 @@ def add_transaction(
     assert parsed_date is not None
     clean_note = note.strip()
     now_iso = _utc_now_iso()
+    date_iso = parsed_date.isoformat()
 
     with db_session(db_path) as conn:
         cat = resolve_category(conn, category, include_system=False)
@@ -368,8 +427,9 @@ def add_transaction(
             INSERT INTO transactions (amount_vnd, tx_type, category_id, tx_date, note, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?)
             """,
-            (amount_vnd, valid_type, cat.id, parsed_date.isoformat(), clean_note, now_iso, now_iso),
+            (amount_vnd, valid_type, cat.id, date_iso, clean_note, now_iso, now_iso),
         )
+        periods.reconcile_savings_for_dates(conn, [date_iso])
         tx = _fetch_transaction_by_id(conn, int(cursor.lastrowid))
         assert tx is not None
         return tx
@@ -385,7 +445,7 @@ def edit_transaction(
     tx_type: TransactionType | None = None,
     db_path: Path | str | None = None,
 ) -> Transaction:
-    """Update fields on an existing transaction."""
+    """Update fields on an existing transaction and reconcile affected closed periods."""
     with db_session(db_path) as conn:
         existing = _fetch_transaction_by_id(conn, tx_id)
         if existing is None:
@@ -419,30 +479,34 @@ def edit_transaction(
             """,
             (new_amount, new_type, new_cat_id, new_date, new_note, now_iso, tx_id),
         )
+        periods.reconcile_savings_for_dates(conn, [existing.tx_date, new_date])
         updated = _fetch_transaction_by_id(conn, tx_id)
         assert updated is not None
         return updated
 
 
 def delete_transaction(tx_id: int, *, db_path: Path | str | None = None) -> Transaction:
-    """Delete a transaction by ID and return the deleted record."""
+    """Delete a transaction by ID, reconcile closed period savings, and return the deleted record."""
     with db_session(db_path) as conn:
         existing = _fetch_transaction_by_id(conn, tx_id)
         if existing is None:
             raise ValueError(f"Transaction #{tx_id} not found.")
         conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
+        periods.reconcile_savings_for_dates(conn, [existing.tx_date])
         return existing
 
 
 def undo_last_transaction(*, db_path: Path | str | None = None) -> Transaction | None:
-    """Delete and return the most recently logged transaction, or ``None`` if none exist."""
+    """Delete and return the most recently logged transaction, reconciling closed periods."""
     with db_session(db_path) as conn:
         row = conn.execute("SELECT id FROM transactions ORDER BY id DESC LIMIT 1").fetchone()
         if row is None:
             return None
         tx_id = int(row["id"])
         tx = _fetch_transaction_by_id(conn, tx_id)
+        assert tx is not None
         conn.execute("DELETE FROM transactions WHERE id = ?", (tx_id,))
+        periods.reconcile_savings_for_dates(conn, [tx.tx_date])
         return tx
 
 
@@ -505,7 +569,7 @@ def list_transactions(
 
 
 # ---------------------------------------------------------------------------
-# Period closure, savings ledger & summaries
+# Period closure, period resolution, comparison & dashboard queries
 # ---------------------------------------------------------------------------
 
 
@@ -533,166 +597,401 @@ def get_savings_history(
         return [_row_to_savings(r) for r in rows]
 
 
+def _resolve_target_period(
+    effective_period_type: PeriodType,
+    ref_today: date,
+    *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    strict_future: bool = False,
+) -> tuple[periods.PeriodBounds, int, bool, bool]:
+    """Resolve ``(viewed_bounds, resolved_offset, is_current_period, can_go_next)``."""
+    current_bounds = periods.get_period_bounds(effective_period_type, ref_today)
+
+    if month is not None:
+        year, mon = _parse_month_ym(month)
+        first_of_month = date(year, mon, 1)
+        if effective_period_type == "monthly":
+            candidate = periods.get_period_bounds("monthly", first_of_month)
+        else:
+            if year == ref_today.year and mon == ref_today.month:
+                candidate = current_bounds
+            else:
+                candidate = periods.get_period_bounds("weekly", first_of_month)
+                if candidate.start.month != mon:
+                    candidate = periods.next_period(candidate)
+    elif target_date is not None:
+        parsed_target = _parse_iso_date(target_date, default_today=False)
+        assert parsed_target is not None
+        candidate = periods.get_period_bounds(effective_period_type, parsed_target)
+    else:
+        if isinstance(period_offset, bool) or not isinstance(period_offset, int):
+            raise ValueError("period_offset must be an integer.")
+        if period_offset > 0:
+            if strict_future:
+                raise ValueError("Cannot view future periods.")
+            clamped_offset = 0
+        else:
+            clamped_offset = period_offset
+        candidate = periods.shift_period(current_bounds, clamped_offset)
+
+    raw_offset = periods.period_offset_between(current_bounds, candidate)
+    if raw_offset > 0:
+        if strict_future:
+            raise ValueError(
+                f"Cannot view future period ({periods.format_period_label(candidate)})."
+            )
+        candidate = current_bounds
+        raw_offset = 0
+
+    is_current = raw_offset == 0
+    can_go_next = raw_offset < 0
+    return candidate, raw_offset, is_current, can_go_next
+
+
+def _compute_comparison(
+    conn: sqlite3.Connection,
+    viewed_bounds: periods.PeriodBounds,
+    viewed_expenses: int,
+) -> PeriodComparison:
+    prev_bounds = periods.prev_period(viewed_bounds)
+    row = conn.execute(
+        """
+        SELECT COALESCE(SUM(amount_vnd), 0) AS prev_expense_vnd
+        FROM transactions
+        WHERE tx_type = 'expense' AND tx_date BETWEEN ? AND ?
+        """,
+        (prev_bounds.start.isoformat(), prev_bounds.end.isoformat()),
+    ).fetchone()
+    prev_expenses = int(row["prev_expense_vnd"]) if row else 0
+    delta_vnd = viewed_expenses - prev_expenses
+    if prev_expenses == 0:
+        delta_pct: float | None = None
+    else:
+        delta_pct = round((delta_vnd / prev_expenses) * 100.0, 1)
+    return PeriodComparison(
+        prev_period_label=periods.format_period_label(prev_bounds),
+        prev_expenses=prev_expenses,
+        expense_delta_vnd=delta_vnd,
+        expense_delta_pct=delta_pct,
+    )
+
+
+def _compute_period_summary_in_conn(
+    conn: sqlite3.Connection,
+    *,
+    ref_today: date,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    strict_future: bool = False,
+) -> tuple[PeriodSummary, periods.PeriodBounds, PeriodType]:
+    budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+    has_live_budget = budget_row is not None
+    effective_period_type: PeriodType = (
+        budget_row["period_type"] if has_live_budget else "monthly"
+    )
+    live_base_budget_vnd = int(budget_row["base_budget_vnd"]) if has_live_budget else 0
+
+    bounds, resolved_offset, is_current, can_go_next = _resolve_target_period(
+        effective_period_type,
+        ref_today,
+        period_offset=period_offset,
+        target_date=target_date,
+        month=month,
+        strict_future=strict_future,
+    )
+
+    start_str = bounds.start.isoformat()
+    end_str = bounds.end.isoformat()
+
+    snap = (
+        None
+        if is_current
+        else periods.get_period_snapshot(conn, effective_period_type, start_str)
+    )
+    if snap is not None:
+        has_budget = snap.budget_amount > 0 or has_live_budget
+        summary_period_type: PeriodType | None = effective_period_type if has_budget else None
+        base_budget_vnd = snap.budget_amount
+        snapshot_splits: dict[str, int] | None = snap.splits
+    else:
+        has_budget = has_live_budget
+        summary_period_type = effective_period_type if has_live_budget else None
+        base_budget_vnd = live_base_budget_vnd
+        snapshot_splits = None
+
+    totals = conn.execute(
+        """
+        SELECT
+            COUNT(*) AS tx_count,
+            COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_vnd ELSE 0 END), 0) AS extra_income_vnd,
+            COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount_vnd ELSE 0 END), 0) AS total_expense_vnd
+        FROM transactions
+        WHERE tx_date BETWEEN ? AND ?
+        """,
+        (start_str, end_str),
+    ).fetchone()
+    tx_count = int(totals["tx_count"]) if totals else 0
+    extra_income_vnd = int(totals["extra_income_vnd"]) if totals else 0
+    total_expense_vnd = int(totals["total_expense_vnd"]) if totals else 0
+
+    total_inflow_vnd = base_budget_vnd + extra_income_vnd
+    net_cashflow_vnd = total_inflow_vnd - total_expense_vnd
+    projected_saved_vnd = max(0, net_cashflow_vnd)
+
+    saved_row = conn.execute(
+        "SELECT COALESCE(SUM(saved_vnd), 0) AS total_saved FROM savings_entries"
+    ).fetchone()
+    cumulative_saved_vnd = int(saved_row["total_saved"]) if saved_row else 0
+
+    spent_rows = conn.execute(
+        """
+        SELECT category_id, COALESCE(SUM(amount_vnd), 0) AS spent_vnd
+        FROM transactions
+        WHERE tx_type = 'expense' AND tx_date BETWEEN ? AND ?
+        GROUP BY category_id
+        """,
+        (start_str, end_str),
+    ).fetchall()
+    spent_by_cat = {int(r["category_id"]): int(r["spent_vnd"]) for r in spent_rows}
+
+    cat_rows = conn.execute(
+        "SELECT * FROM categories WHERE is_system = 0 ORDER BY sort_order, id"
+    ).fetchall()
+
+    cat_summaries: list[CategorySummary] = []
+    allocated_sum = 0
+    pct_sum = 0
+    for r in cat_rows:
+        live_cat = _row_to_category(r)
+        if snapshot_splits is not None:
+            is_active = live_cat.slug in snapshot_splits
+            alloc_pct = int(snapshot_splits[live_cat.slug]) if is_active else 0
+            cat = live_cat.model_copy(
+                update={"is_active": is_active, "allocation_pct": alloc_pct}
+            )
+        else:
+            cat = live_cat
+            is_active = cat.is_active
+            alloc_pct = cat.allocation_pct if is_active else 0
+
+        spent_vnd = spent_by_cat.get(cat.id, 0)
+        if not is_active and spent_vnd == 0:
+            continue
+        allocated_vnd = (base_budget_vnd * alloc_pct) // 100 if is_active else 0
+        if is_active:
+            allocated_sum += allocated_vnd
+            pct_sum += alloc_pct
+        remaining_vnd = allocated_vnd - spent_vnd
+        if allocated_vnd > 0:
+            utilization_pct = round((spent_vnd / allocated_vnd) * 100.0, 1)
+        else:
+            utilization_pct = 0.0
+        cat_summaries.append(
+            CategorySummary(
+                category=cat,
+                allocation_pct=alloc_pct,
+                allocated_vnd=allocated_vnd,
+                spent_vnd=spent_vnd,
+                remaining_vnd=remaining_vnd,
+                utilization_pct=utilization_pct,
+            )
+        )
+
+    unallocated_pct = max(0, 100 - pct_sum)
+    saved_allocated_vnd = base_budget_vnd - allocated_sum if has_budget else 0
+    comparison = _compute_comparison(conn, bounds, total_expense_vnd)
+
+    summary = PeriodSummary(
+        has_budget=has_budget,
+        period_type=summary_period_type,
+        period_start=start_str,
+        period_end=end_str,
+        period_offset=resolved_offset,
+        period_label=periods.format_period_label(bounds),
+        is_current_period=is_current,
+        can_go_next=can_go_next,
+        base_budget_vnd=base_budget_vnd,
+        extra_income_vnd=extra_income_vnd,
+        total_inflow_vnd=total_inflow_vnd,
+        total_expense_vnd=total_expense_vnd,
+        net_cashflow_vnd=net_cashflow_vnd,
+        projected_saved_vnd=projected_saved_vnd,
+        unallocated_pct=unallocated_pct,
+        saved_allocated_vnd=saved_allocated_vnd,
+        cumulative_saved_vnd=cumulative_saved_vnd,
+        transaction_count=tx_count,
+        comparison=comparison,
+        categories=cat_summaries,
+    )
+    return summary, bounds, effective_period_type
+
+
+def _compute_cashflow_series_in_conn(
+    conn: sqlite3.Connection,
+    bounds: periods.PeriodBounds,
+    period_type: PeriodType,
+) -> list[DailyCashflow]:
+    rows = conn.execute(
+        """
+        SELECT
+            tx_date,
+            COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_vnd ELSE 0 END), 0) AS income_vnd,
+            COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount_vnd ELSE 0 END), 0) AS expense_vnd
+        FROM transactions
+        WHERE tx_date BETWEEN ? AND ?
+        GROUP BY tx_date
+        """,
+        (bounds.start.isoformat(), bounds.end.isoformat()),
+    ).fetchall()
+    totals_by_date = {
+        str(r["tx_date"]): (int(r["income_vnd"]), int(r["expense_vnd"])) for r in rows
+    }
+
+    series: list[DailyCashflow] = []
+    cursor = bounds.start
+    while cursor <= bounds.end:
+        iso = cursor.isoformat()
+        income_vnd, expense_vnd = totals_by_date.get(iso, (0, 0))
+        label = cursor.strftime("%a") if period_type == "weekly" else str(cursor.day)
+        series.append(
+            DailyCashflow(
+                tx_date=iso,
+                label=label,
+                income_vnd=income_vnd,
+                expense_vnd=expense_vnd,
+                net_vnd=income_vnd - expense_vnd,
+            )
+        )
+        cursor += timedelta(days=1)
+    return series
+
+
 def get_period_summary(
     *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
     as_of: date | None = None,
+    strict_future: bool = False,
     db_path: Path | str | None = None,
 ) -> PeriodSummary:
-    """Compute the full summary for the active period, sweeping completed periods first."""
-    ref_date = as_of or date.today()
+    """Compute the full summary for the selected period, sweeping completed periods first."""
+    ref_today = as_of or date.today()
     with db_session(db_path) as conn:
-        periods.close_completed_periods(conn, as_of=ref_date)
-
-        budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
-        has_budget = budget_row is not None
-        if has_budget:
-            period_type: PeriodType | None = budget_row["period_type"]
-            base_budget_vnd = int(budget_row["base_budget_vnd"])
-            bounds = periods.get_period_bounds(period_type, ref_date)
-        else:
-            period_type = None
-            base_budget_vnd = 0
-            bounds = periods.get_period_bounds("monthly", ref_date)
-
-        start_str = bounds.start.isoformat()
-        end_str = bounds.end.isoformat()
-
-        totals = conn.execute(
-            """
-            SELECT
-                COUNT(*) AS tx_count,
-                COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_vnd ELSE 0 END), 0) AS extra_income_vnd,
-                COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount_vnd ELSE 0 END), 0) AS total_expense_vnd
-            FROM transactions
-            WHERE tx_date BETWEEN ? AND ?
-            """,
-            (start_str, end_str),
-        ).fetchone()
-        tx_count = int(totals["tx_count"]) if totals else 0
-        extra_income_vnd = int(totals["extra_income_vnd"]) if totals else 0
-        total_expense_vnd = int(totals["total_expense_vnd"]) if totals else 0
-
-        total_inflow_vnd = base_budget_vnd + extra_income_vnd
-        net_cashflow_vnd = total_inflow_vnd - total_expense_vnd
-        projected_saved_vnd = max(0, net_cashflow_vnd)
-
-        saved_row = conn.execute(
-            "SELECT COALESCE(SUM(saved_vnd), 0) AS total_saved FROM savings_entries"
-        ).fetchone()
-        cumulative_saved_vnd = int(saved_row["total_saved"]) if saved_row else 0
-
-        spent_rows = conn.execute(
-            """
-            SELECT category_id, COALESCE(SUM(amount_vnd), 0) AS spent_vnd
-            FROM transactions
-            WHERE tx_type = 'expense' AND tx_date BETWEEN ? AND ?
-            GROUP BY category_id
-            """,
-            (start_str, end_str),
-        ).fetchall()
-        spent_by_cat = {int(r["category_id"]): int(r["spent_vnd"]) for r in spent_rows}
-
-        cat_rows = conn.execute(
-            "SELECT * FROM categories WHERE is_system = 0 ORDER BY sort_order, id"
-        ).fetchall()
-
-        cat_summaries: list[CategorySummary] = []
-        allocated_sum = 0
-        pct_sum = 0
-        for r in cat_rows:
-            cat = _row_to_category(r)
-            spent_vnd = spent_by_cat.get(cat.id, 0)
-            if not cat.is_active and spent_vnd == 0:
-                continue
-            allocated_vnd = (base_budget_vnd * cat.allocation_pct) // 100 if cat.is_active else 0
-            if cat.is_active:
-                allocated_sum += allocated_vnd
-                pct_sum += cat.allocation_pct
-            remaining_vnd = allocated_vnd - spent_vnd
-            if allocated_vnd > 0:
-                utilization_pct = round((spent_vnd / allocated_vnd) * 100.0, 1)
-            else:
-                utilization_pct = 0.0
-            cat_summaries.append(
-                CategorySummary(
-                    category=cat,
-                    allocation_pct=cat.allocation_pct if cat.is_active else 0,
-                    allocated_vnd=allocated_vnd,
-                    spent_vnd=spent_vnd,
-                    remaining_vnd=remaining_vnd,
-                    utilization_pct=utilization_pct,
-                )
-            )
-
-        unallocated_pct = max(0, 100 - pct_sum)
-        saved_allocated_vnd = base_budget_vnd - allocated_sum if has_budget else 0
-
-        return PeriodSummary(
-            has_budget=has_budget,
-            period_type=period_type,
-            period_start=start_str,
-            period_end=end_str,
-            base_budget_vnd=base_budget_vnd,
-            extra_income_vnd=extra_income_vnd,
-            total_inflow_vnd=total_inflow_vnd,
-            total_expense_vnd=total_expense_vnd,
-            net_cashflow_vnd=net_cashflow_vnd,
-            projected_saved_vnd=projected_saved_vnd,
-            unallocated_pct=unallocated_pct,
-            saved_allocated_vnd=saved_allocated_vnd,
-            cumulative_saved_vnd=cumulative_saved_vnd,
-            transaction_count=tx_count,
-            categories=cat_summaries,
+        periods.close_completed_periods(conn, as_of=ref_today)
+        summary, _, _ = _compute_period_summary_in_conn(
+            conn,
+            ref_today=ref_today,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+            strict_future=strict_future,
         )
+        return summary
 
 
 def get_cashflow_series(
     *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
     as_of: date | None = None,
+    strict_future: bool = False,
     db_path: Path | str | None = None,
 ) -> list[DailyCashflow]:
-    """Return one ``DailyCashflow`` entry per day of the active period."""
-    ref_date = as_of or date.today()
+    """Return one ``DailyCashflow`` entry per day of the selected period."""
+    ref_today = as_of or date.today()
     with db_session(db_path) as conn:
-        periods.close_completed_periods(conn, as_of=ref_date)
+        periods.close_completed_periods(conn, as_of=ref_today)
 
         budget_row = conn.execute("SELECT period_type FROM budget_config WHERE id = 1").fetchone()
-        period_type: PeriodType = budget_row["period_type"] if budget_row is not None else "monthly"
-        bounds = periods.get_period_bounds(period_type, ref_date)
+        effective_period_type: PeriodType = (
+            budget_row["period_type"] if budget_row is not None else "monthly"
+        )
+        bounds, _, _, _ = _resolve_target_period(
+            effective_period_type,
+            ref_today,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+            strict_future=strict_future,
+        )
+        return _compute_cashflow_series_in_conn(conn, bounds, effective_period_type)
 
-        rows = conn.execute(
+
+def get_dashboard(
+    *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    as_of: date | None = None,
+    strict_future: bool = False,
+    tx_limit: int = 50,
+    db_path: Path | str | None = None,
+) -> DashboardData:
+    """Assemble full period-aware dashboard payload (summary, comparison, series, savings, transactions)."""
+    ref_today = as_of or date.today()
+    with db_session(db_path) as conn:
+        periods.close_completed_periods(conn, as_of=ref_today)
+        summary, bounds, effective_period_type = _compute_period_summary_in_conn(
+            conn,
+            ref_today=ref_today,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+            strict_future=strict_future,
+        )
+        cashflow_series = _compute_cashflow_series_in_conn(conn, bounds, effective_period_type)
+        savings_rows = conn.execute(
+            "SELECT * FROM savings_entries ORDER BY period_start ASC, id ASC"
+        ).fetchall()
+        savings_history = [_row_to_savings(r) for r in savings_rows]
+
+        tx_rows = conn.execute(
             """
             SELECT
-                tx_date,
-                COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_vnd ELSE 0 END), 0) AS income_vnd,
-                COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount_vnd ELSE 0 END), 0) AS expense_vnd
-            FROM transactions
-            WHERE tx_date BETWEEN ? AND ?
-            GROUP BY tx_date
+                t.id, t.amount_vnd, t.tx_type, t.category_id,
+                c.slug AS category_slug, c.name AS category_name,
+                t.tx_date, t.note, t.created_at, t.updated_at
+            FROM transactions t
+            JOIN categories c ON c.id = t.category_id
+            WHERE t.tx_date BETWEEN ? AND ?
+            ORDER BY t.tx_date DESC, t.id DESC
+            LIMIT ?
             """,
-            (bounds.start.isoformat(), bounds.end.isoformat()),
+            (bounds.start.isoformat(), bounds.end.isoformat(), tx_limit),
         ).fetchall()
-        totals_by_date = {
-            str(r["tx_date"]): (int(r["income_vnd"]), int(r["expense_vnd"])) for r in rows
-        }
+        recent_transactions = [_row_to_transaction(r) for r in tx_rows]
 
-        series: list[DailyCashflow] = []
-        cursor = bounds.start
-        while cursor <= bounds.end:
-            iso = cursor.isoformat()
-            income_vnd, expense_vnd = totals_by_date.get(iso, (0, 0))
-            label = cursor.strftime("%a") if period_type == "weekly" else str(cursor.day)
-            series.append(
-                DailyCashflow(
-                    tx_date=iso,
-                    label=label,
-                    income_vnd=income_vnd,
-                    expense_vnd=expense_vnd,
-                    net_vnd=income_vnd - expense_vnd,
-                )
-            )
-            cursor += timedelta(days=1)
-        return series
+        return DashboardData(
+            has_budget=summary.has_budget,
+            period_type=summary.period_type,
+            period_start=summary.period_start,
+            period_end=summary.period_end,
+            period_offset=summary.period_offset,
+            period_label=summary.period_label,
+            is_current_period=summary.is_current_period,
+            can_go_next=summary.can_go_next,
+            base_budget_vnd=summary.base_budget_vnd,
+            extra_income_vnd=summary.extra_income_vnd,
+            total_inflow_vnd=summary.total_inflow_vnd,
+            total_expense_vnd=summary.total_expense_vnd,
+            net_cashflow_vnd=summary.net_cashflow_vnd,
+            remaining_budget_vnd=summary.net_cashflow_vnd,
+            projected_saved_vnd=summary.projected_saved_vnd,
+            unallocated_pct=summary.unallocated_pct,
+            saved_allocated_vnd=summary.saved_allocated_vnd,
+            cumulative_saved_vnd=summary.cumulative_saved_vnd,
+            transaction_count=summary.transaction_count,
+            comparison=summary.comparison,
+            categories=summary.categories,
+            cashflow_series=cashflow_series,
+            savings_history=savings_history,
+            recent_transactions=recent_transactions,
+        )
 
 
 # ---------------------------------------------------------------------------

@@ -63,11 +63,22 @@ export interface DailyCashflow {
   net_vnd: number;
 }
 
+export interface PeriodComparison {
+  prev_period_label: string;
+  prev_expenses: number;
+  expense_delta_vnd: number;
+  expense_delta_pct: number | null;
+}
+
 export interface DashboardData {
   has_budget: boolean;
   period_type: PeriodType | null;
   period_start: string;
   period_end: string;
+  period_offset: number;
+  period_label: string;
+  is_current_period: boolean;
+  can_go_next: boolean;
   base_budget_vnd: number;
   extra_income_vnd: number;
   total_inflow_vnd: number;
@@ -79,6 +90,7 @@ export interface DashboardData {
   saved_allocated_vnd: number;
   cumulative_saved_vnd: number;
   transaction_count: number;
+  comparison: PeriodComparison;
   categories: CategorySummary[];
   cashflow_series: DailyCashflow[];
   savings_history: SavingsEntry[];

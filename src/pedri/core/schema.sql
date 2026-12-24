@@ -50,3 +50,13 @@ CREATE TABLE IF NOT EXISTS savings_entries (
 );
 
 CREATE INDEX IF NOT EXISTS idx_savings_period ON savings_entries(period_start, period_end);
+
+CREATE TABLE IF NOT EXISTS period_snapshots (
+    period_type TEXT NOT NULL CHECK (period_type IN ('weekly', 'monthly')),
+    period_start TEXT NOT NULL,
+    period_end TEXT NOT NULL,
+    budget_amount INTEGER NOT NULL CHECK (budget_amount >= 0),
+    splits_json TEXT NOT NULL DEFAULT '{}',
+    updated_at TEXT NOT NULL,
+    PRIMARY KEY (period_type, period_start)
+);

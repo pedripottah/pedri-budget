@@ -90,5 +90,22 @@ export function formatPeriodRange(startIso: string, endIso: string): string {
     const monthName = SHORT_MONTHS[Number(startParts[1]) - 1] ?? startParts[1];
     return `${monthName} ${Number(startParts[2])}–${Number(endParts[2])}, ${startParts[0]}`;
   }
-  return `${formatShortDate(startIso)} – ${formatShortDate(endIso)}`;
+  if (startParts[0] === endParts[0]) {
+    return `${formatShortDate(startIso)} – ${formatShortDate(endIso)}, ${startParts[0]}`;
+  }
+  return `${formatShortDate(startIso)}, ${startParts[0]} – ${formatShortDate(endIso)}, ${endParts[0]}`;
+}
+
+export function shortenComparisonLabel(prevLabel: string, currentStartIso: string): string {
+  const year = currentStartIso.split("-")[0];
+  if (!year) return prevLabel;
+  const commaSuffix = `, ${year}`;
+  if (prevLabel.endsWith(commaSuffix)) {
+    return prevLabel.slice(0, -commaSuffix.length);
+  }
+  const spaceSuffix = ` ${year}`;
+  if (prevLabel.endsWith(spaceSuffix)) {
+    return prevLabel.slice(0, -spaceSuffix.length);
+  }
+  return prevLabel;
 }

@@ -9,7 +9,12 @@ import {
   YAxis,
 } from "recharts";
 import type { DashboardData } from "../types";
-import { formatSignedVnd, formatVnd, formatVndCompact } from "../lib/vnd";
+import {
+  formatSignedVnd,
+  formatVnd,
+  formatVndCompact,
+  shortenComparisonLabel,
+} from "../lib/vnd";
 import { AnimatedVnd } from "./AnimatedVnd";
 import { GlassCard } from "./GlassCard";
 
@@ -52,12 +57,63 @@ export function IncomeExpenseChart({ data }: IncomeExpenseChartProps) {
   ];
   const netPositive = data.net_cashflow_vnd >= 0;
 
+  const comp = data.comparison;
+  const hasDelta = comp.prev_expenses > 0 && comp.expense_delta_pct !== null;
+  const shortPrev = shortenComparisonLabel(
+    comp.prev_period_label,
+    data.period_start
+  );
+  let deltaLabel = "";
+  let deltaTone: "emerald" | "coral" | "neutral" = "neutral";
+  if (hasDelta && comp.expense_delta_pct !== null) {
+    const absPct = Math.abs(comp.expense_delta_pct);
+    const pctText = Number.isInteger(absPct) ? `${absPct}%` : `${absPct.toFixed(1)}%`;
+    if (comp.expense_delta_vnd < 0) {
+      deltaLabel = `↓ ${pctText} spent vs ${shortPrev}`;
+      deltaTone = "emerald";
+    } else if (comp.expense_delta_vnd > 0) {
+      deltaLabel = `↑ ${pctText} spent vs ${shortPrev}`;
+      deltaTone = "coral";
+    } else {
+      deltaLabel = `0% spent vs ${shortPrev}`;
+      deltaTone = "neutral";
+    }
+  }
+
   return (
     <GlassCard className="flex flex-col p-5 sm:p-6">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-[1.02rem] font-bold tracking-[-0.015em]">
-          Income vs. Expenses
-        </h2>
+        <div className="flex flex-wrap items-center gap-2">
+          <h2 className="text-[1.02rem] font-bold tracking-[-0.015em]">
+            Income vs. Expenses
+          </h2>
+          {hasDelta && (
+            <span
+              className="money inline-flex items-center rounded-full px-2.5 py-0.5 text-[0.7rem] font-semibold"
+              style={
+                deltaTone === "emerald"
+                  ? {
+                      background: "var(--emerald-soft)",
+                      border: "1px solid var(--emerald-border)",
+                      color: "var(--emerald)",
+                    }
+                  : deltaTone === "coral"
+                    ? {
+                        background: "var(--coral-soft)",
+                        border: "1px solid var(--coral-border)",
+                        color: "var(--coral)",
+                      }
+                    : {
+                        background: "var(--control-bg)",
+                        border: "1px solid var(--control-border)",
+                        color: "var(--text-secondary)",
+                      }
+              }
+            >
+              {deltaLabel}
+            </span>
+          )}
+        </div>
         <span
           className="money inline-flex items-center gap-1 rounded-full px-3 py-1 text-xs font-bold"
           style={{

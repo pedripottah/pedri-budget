@@ -56,6 +56,7 @@ function getInitialTheme(): ThemeMode {
 export default function App() {
   const prefersReducedMotion = useReducedMotion();
   const [theme, setTheme] = useState<ThemeMode>(getInitialTheme);
+  const [periodOffset, setPeriodOffset] = useState(0);
   const [dashboard, setDashboard] = useState<DashboardData | null>(null);
   const [budget, setBudget] = useState<BudgetConfig | null>(null);
   const [categories, setCategories] = useState<Category[]>([]);
@@ -70,6 +71,7 @@ export default function App() {
   const [busyTxId, setBusyTxId] = useState<number | null>(null);
   const [toast, setToast] = useState<ToastState | null>(null);
   const toastTimerRef = useRef<number | null>(null);
+  const reqSeqRef = useRef(0);
 
   const showToast = useCallback((message: string, canUndo = false) => {
     if (toastTimerRef.current !== null) {
@@ -82,29 +84,35 @@ export default function App() {
     }, 4500);
   }, []);
 
-  const refreshAll = useCallback(async () => {
+  const refreshAll = useCallback(async (offsetOverride?: number) => {
+    const targetOffset = Math.min(0, offsetOverride ?? periodOffset);
+    const seq = ++reqSeqRef.current;
     try {
       const [dashData, budgetRes, catsRes] = await Promise.all([
-        fetchDashboard(),
+        fetchDashboard({ offset: targetOffset }),
         fetchBudget(),
         fetchCategories(),
       ]);
+      if (seq !== reqSeqRef.current) return;
       setDashboard(dashData);
       setBudget(budgetRes.budget);
       setCategories(catsRes.categories);
       setLoadError(null);
     } catch (err) {
+      if (seq !== reqSeqRef.current) return;
       setLoadError(
         err instanceof Error ? err.message : "Could not reach local pedri server."
       );
     } finally {
-      setLoading(false);
+      if (seq === reqSeqRef.current) {
+        setLoading(false);
+      }
     }
-  }, []);
+  }, [periodOffset]);
 
   useEffect(() => {
-    void refreshAll();
-  }, [refreshAll]);
+    void refreshAll(periodOffset);
+  }, [periodOffset, refreshAll]);
 
   useEffect(() => {
     document.documentElement.dataset.theme = theme;
@@ -115,6 +123,18 @@ export default function App() {
     }
   }, [theme]);
 
+  const handlePrevPeriod = useCallback(() => {
+    setPeriodOffset((prev) => prev - 1);
+  }, []);
+
+  const handleNextPeriod = useCallback(() => {
+    setPeriodOffset((prev) => (prev < 0 ? Math.min(0, prev + 1) : 0));
+  }, []);
+
+  const handleJumpCurrent = useCallback(() => {
+    setPeriodOffset(0);
+  }, []);
+
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
       const target = e.target as HTMLElement | null;
@@ -123,7 +143,10 @@ export default function App() {
         (target.tagName === "INPUT" ||
           target.tagName === "TEXTAREA" ||
           target.tagName === "SELECT" ||
-          target.isContentEditable);
+          target.isContentEditable ||
+          Boolean(
+            target.closest?.("input, textarea, select, [contenteditable='true']")
+          ));
       if (isTyping || e.metaKey || e.ctrlKey || e.altKey) return;
       if (logOpen || drawerOpen || savedOpen) return;
 
@@ -134,6 +157,15 @@ export default function App() {
       } else if (e.key === "b") {
         e.preventDefault();
         setDrawerOpen(true);
+      } else if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        setPeriodOffset((prev) => prev - 1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        setPeriodOffset((prev) => (prev < 0 ? Math.min(0, prev + 1) : 0));
+      } else if (e.key === "0") {
+        e.preventDefault();
+        setPeriodOffset(0);
       }
     };
     window.addEventListener("keydown", onKeyDown);
@@ -268,6 +300,9 @@ export default function App() {
     }
   };
 
+  const defaultLogDate =
+    dashboard && !dashboard.is_current_period ? dashboard.period_end : undefined;
+
   return (
     <div className="aero-backdrop">
       <div className="aero-orb aero-orb-1" aria-hidden="true" />
@@ -290,6 +325,9 @@ export default function App() {
             data={dashboard}
             theme={theme}
             exporting={exporting}
+            onPrevPeriod={handlePrevPeriod}
+            onNextPeriod={handleNextPeriod}
+            onJumpCurrent={handleJumpCurrent}
             onToggleTheme={handleToggleTheme}
             onOpenLog={handleOpenCreate}
             onOpenBudget={() => setDrawerOpen(true)}
@@ -382,6 +420,7 @@ export default function App() {
         open={logOpen}
         categories={categories}
         editing={editingTx}
+        defaultDate={defaultLogDate}
         onClose={() => {
           setLogOpen(false);
           setEditingTx(null);
@@ -395,7 +434,11 @@ export default function App() {
         categories={categories}
         onClose={() => setDrawerOpen(false)}
         onUpdated={(msg) => {
-          void refreshAll();
+          if (msg === "Budget updated" && periodOffset !== 0) {
+            setPeriodOffset(0);
+          } else {
+            void refreshAll();
+          }
           if (msg) showToast(msg, false);
         }}
       />

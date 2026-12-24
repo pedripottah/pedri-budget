@@ -211,6 +211,7 @@ class PeriodSummary(BaseModel):
     period_offset: int
     period_label: str
     is_current_period: bool
+    is_untracked: bool
     can_go_next: bool
     base_budget_vnd: int
     extra_income_vnd: int
@@ -246,6 +247,7 @@ class DashboardData(BaseModel):
     period_offset: int
     period_label: str
     is_current_period: bool
+    is_untracked: bool
     can_go_next: bool
     base_budget_vnd: int
     extra_income_vnd: int

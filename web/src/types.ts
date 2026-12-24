@@ -78,6 +78,7 @@ export interface DashboardData {
   period_offset: number;
   period_label: string;
   is_current_period: boolean;
+  is_untracked: boolean;
   can_go_next: boolean;
   base_budget_vnd: number;
   extra_income_vnd: number;

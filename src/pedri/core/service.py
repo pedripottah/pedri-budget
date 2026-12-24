@@ -1,7 +1,7 @@
 """Single-source-of-truth service layer for pedri.
 
-All budget math, category splits, period snapshots, transaction CRUD, Saved sweeps,
-period-over-period comparisons, and backups live here.
+All budget math, category splits, period-scoped snapshots, untracked past-period
+detection, transaction CRUD, Saved sweeps, comparisons, and backups live here.
 """
 
 from __future__ import annotations
@@ -141,13 +141,21 @@ def _fetch_transaction_by_id(conn: sqlite3.Connection, tx_id: int) -> Transactio
     return _row_to_transaction(row) if row is not None else None
 
 
+def _parse_budget_amount(raw: int | str | None) -> int:
+    """Parse a budget input where ``None``, ``""``, or ``0`` resolves to ``0`` (clear)."""
+    if raw is None:
+        return 0
+    if isinstance(raw, str) and not raw.strip():
+        return 0
+    return parse_vnd(raw)
+
+
 def _sync_current_snapshot_if_budget_set(
     conn: sqlite3.Connection,
     *,
     as_of: date | None = None,
-    close_before_sync: bool = False,
 ) -> None:
-    """Upsert ``period_snapshots`` for the active period whenever budget/splits change."""
+    """Upsert ``period_snapshots`` for the active period whenever current budget/splits change."""
     budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
     if budget_row is None:
         return
@@ -155,85 +163,428 @@ def _sync_current_snapshot_if_budget_set(
     base_budget_vnd = int(budget_row["base_budget_vnd"])
     active_from = date.fromisoformat(str(budget_row["active_from"]))
     ref_date = as_of if as_of is not None else max(date.today(), active_from)
-    if close_before_sync:
-        periods.close_completed_periods(conn, as_of=ref_date)
     bounds = periods.get_period_bounds(period_type, ref_date)
-    periods.upsert_period_snapshot(conn, bounds, base_budget_vnd)
+    existing_snap = periods.get_period_snapshot(conn, period_type, bounds.start.isoformat())
+    effective_budget = existing_snap.budget_amount if existing_snap is not None else base_budget_vnd
+    periods.upsert_period_snapshot(conn, bounds, effective_budget)
+
+
+def _is_period_untracked_in_conn(
+    conn: sqlite3.Connection,
+    period_type: PeriodType,
+    bounds: periods.PeriodBounds,
+    *,
+    is_current: bool,
+    has_snapshot: bool,
+    tx_count: int | None = None,
+) -> bool:
+    """Return True iff a past period has no snapshot, no transactions, and no Saved sweep."""
+    if is_current or has_snapshot:
+        return False
+    start_str = bounds.start.isoformat()
+    end_str = bounds.end.isoformat()
+    if tx_count is None:
+        tx_row = conn.execute(
+            "SELECT COUNT(*) AS cnt FROM transactions WHERE tx_date BETWEEN ? AND ?",
+            (start_str, end_str),
+        ).fetchone()
+        tx_count = int(tx_row["cnt"]) if tx_row else 0
+    if tx_count > 0:
+        return False
+    sweep_row = conn.execute(
+        """
+        SELECT 1 FROM savings_entries
+        WHERE period_type = ? AND period_start = ? AND period_end = ?
+        """,
+        (period_type, start_str, end_str),
+    ).fetchone()
+    return sweep_row is None
+
+
+def _has_period_selector(
+    period_offset: int,
+    target_date: date | str | None,
+    month: str | None,
+) -> bool:
+    return period_offset != 0 or target_date is not None or month is not None
 
 
 # ---------------------------------------------------------------------------
-# Budget configuration
+# Budget configuration (Current & Period-Scoped)
 # ---------------------------------------------------------------------------
 
 
-def get_budget(*, db_path: Path | str | None = None) -> BudgetConfig | None:
-    """Return the current budget configuration, or ``None`` if not set yet."""
+def get_budget(
+    *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    as_of: date | None = None,
+    db_path: Path | str | None = None,
+) -> BudgetConfig | None:
+    """Return the budget configuration for the current or selected past period."""
     with db_session(db_path) as conn:
-        row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
-        return _row_to_budget(row) if row is not None else None
+        budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+        effective_period_type: PeriodType = (
+            budget_row["period_type"] if budget_row is not None else "monthly"
+        )
+        if as_of is not None:
+            ref_today = as_of
+        elif budget_row is not None:
+            active_from = date.fromisoformat(str(budget_row["active_from"]))
+            ref_today = max(date.today(), active_from)
+        else:
+            ref_today = date.today()
+
+        if _has_period_selector(period_offset, target_date, month):
+            periods.close_completed_periods(conn, as_of=ref_today)
+            bounds, _, is_current, _ = _resolve_target_period(
+                effective_period_type,
+                ref_today,
+                period_offset=period_offset,
+                target_date=target_date,
+                month=month,
+            )
+        else:
+            bounds = periods.get_period_bounds(effective_period_type, ref_today)
+            is_current = True
+
+        start_str = bounds.start.isoformat()
+        snap = periods.get_period_snapshot(conn, effective_period_type, start_str)
+        if is_current:
+            if snap is not None:
+                if snap.budget_amount <= 0:
+                    return None
+                if budget_row is not None:
+                    return BudgetConfig(
+                        period_type=effective_period_type,
+                        base_budget_vnd=snap.budget_amount,
+                        active_from=str(budget_row["active_from"]),
+                        updated_at=snap.updated_at,
+                    )
+                return BudgetConfig(
+                    period_type=effective_period_type,
+                    base_budget_vnd=snap.budget_amount,
+                    active_from=start_str,
+                    updated_at=snap.updated_at,
+                )
+            return _row_to_budget(budget_row) if budget_row is not None else None
+
+        if snap is not None:
+            if snap.budget_amount <= 0:
+                return None
+            return BudgetConfig(
+                period_type=effective_period_type,
+                base_budget_vnd=snap.budget_amount,
+                active_from=start_str,
+                updated_at=snap.updated_at,
+            )
+
+        if _is_period_untracked_in_conn(
+            conn,
+            effective_period_type,
+            bounds,
+            is_current=False,
+            has_snapshot=False,
+        ):
+            return None
+
+        return _row_to_budget(budget_row) if budget_row is not None else None
 
 
 def set_budget(
-    amount: int | str,
-    period_type: PeriodType,
+    amount: int | str | None,
+    period_type: PeriodType | None = None,
     *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
     as_of: date | None = None,
     db_path: Path | str | None = None,
 ) -> BudgetConfig:
-    """Set or update the weekly/monthly base budget (in VND).
+    """Set, update, or clear (``0`` / blank / ``None``) the base budget (in VND).
 
-    Sweeps any completed periods under the previous budget config first and
-    records a snapshot for the active period.
+    - Current period (`offset == 0`):
+      - Positive amount: updates global ``budget_config`` AND upserts the current
+        period's snapshot in ``period_snapshots``.
+      - Zero / blank / ``None``: saves ``budget_amount = 0`` in ``period_snapshots``
+        for ONLY the current period without wiping global ``budget_config`` or
+        touching other periods.
+    - Past period (`offset < 0`):
+      - Positive amount: ONLY upserts that past period's snapshot in ``period_snapshots``
+        and reconciles its ``savings_entries`` sweep if already swept.
+      - Zero / blank / ``None``: if the period has no transactions, deletes its
+        ``period_snapshots`` row (and any stale zero-activity ``savings_entries`` row)
+        so it returns to ``is_untracked = True``; if it has transactions, upserts
+        ``period_snapshots`` with ``budget_amount = 0`` and reconciles ``savings_entries``.
+      - Cadence switching is rejected on past periods.
     """
-    amount_vnd = parse_vnd(amount)
-    if amount_vnd <= 0:
-        raise ValueError("Budget amount must be greater than 0 VND.")
-    valid_period = _validate_period_type(period_type)
-    ref_date = as_of or date.today()
-    bounds = periods.get_period_bounds(valid_period, ref_date)
-    now_iso = _utc_now_iso()
+    amount_vnd = _parse_budget_amount(amount)
 
     with db_session(db_path) as conn:
-        periods.close_completed_periods(conn, as_of=ref_date)
-        conn.execute(
-            """
-            INSERT INTO budget_config (id, period_type, base_budget_vnd, active_from, updated_at)
-            VALUES (1, ?, ?, ?, ?)
-            ON CONFLICT(id) DO UPDATE SET
-                period_type = excluded.period_type,
-                base_budget_vnd = excluded.base_budget_vnd,
-                active_from = excluded.active_from,
-                updated_at = excluded.updated_at
-            """,
-            (valid_period, amount_vnd, bounds.start.isoformat(), now_iso),
+        budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+        live_period_type: PeriodType = (
+            budget_row["period_type"]
+            if budget_row is not None
+            else _validate_period_type(period_type or "monthly")
         )
-        periods.upsert_period_snapshot(conn, bounds, amount_vnd)
-        row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
-        assert row is not None
-        return _row_to_budget(row)
+
+        if as_of is not None:
+            ref_date = as_of
+        elif budget_row is not None and (
+            amount_vnd == 0 or _has_period_selector(period_offset, target_date, month)
+        ):
+            active_from = date.fromisoformat(str(budget_row["active_from"]))
+            ref_date = max(date.today(), active_from)
+        else:
+            ref_date = date.today()
+
+        periods.close_completed_periods(conn, as_of=ref_date)
+
+        target_bounds, _, is_current, _ = _resolve_target_period(
+            live_period_type,
+            ref_date,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+        )
+        now_iso = _utc_now_iso()
+
+        if is_current:
+            desired_period = (
+                _validate_period_type(period_type)
+                if period_type is not None
+                else live_period_type
+            )
+            bounds = periods.get_period_bounds(desired_period, ref_date)
+            start_str = bounds.start.isoformat()
+
+            if amount_vnd == 0:
+                if (
+                    budget_row is not None
+                    and period_type is not None
+                    and desired_period != live_period_type
+                ):
+                    conn.execute(
+                        "UPDATE budget_config SET period_type = ?, updated_at = ? WHERE id = 1",
+                        (desired_period, now_iso),
+                    )
+                existing_snap = periods.get_period_snapshot(conn, desired_period, start_str)
+                splits_to_save = (
+                    existing_snap.splits
+                    if existing_snap is not None
+                    else periods.current_splits_map(conn)
+                )
+                periods.upsert_period_snapshot(conn, bounds, 0, splits_to_save)
+                return BudgetConfig(
+                    period_type=desired_period,
+                    base_budget_vnd=0,
+                    active_from=start_str,
+                    updated_at=now_iso,
+                )
+
+            conn.execute(
+                """
+                INSERT INTO budget_config (id, period_type, base_budget_vnd, active_from, updated_at)
+                VALUES (1, ?, ?, ?, ?)
+                ON CONFLICT(id) DO UPDATE SET
+                    period_type = excluded.period_type,
+                    base_budget_vnd = excluded.base_budget_vnd,
+                    active_from = excluded.active_from,
+                    updated_at = excluded.updated_at
+                """,
+                (desired_period, amount_vnd, start_str, now_iso),
+            )
+            periods.upsert_period_snapshot(conn, bounds, amount_vnd)
+            row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+            assert row is not None
+            return _row_to_budget(row)
+
+        # Past period edit: forbid cadence switching and leave global budget_config intact.
+        if period_type is not None:
+            requested_period = _validate_period_type(period_type)
+            if budget_row is not None and requested_period != live_period_type:
+                raise ValueError(
+                    "Cadence (weekly/monthly) can only be changed on the current period."
+                )
+
+        start_str = target_bounds.start.isoformat()
+        end_str = target_bounds.end.isoformat()
+
+        if amount_vnd == 0:
+            tx_row = conn.execute(
+                "SELECT COUNT(*) AS cnt FROM transactions WHERE tx_date BETWEEN ? AND ?",
+                (start_str, end_str),
+            ).fetchone()
+            tx_count = int(tx_row["cnt"]) if tx_row else 0
+
+            if tx_count == 0:
+                periods.delete_period_snapshot(conn, live_period_type, start_str)
+                conn.execute(
+                    """
+                    DELETE FROM savings_entries
+                    WHERE period_type = ? AND period_start = ? AND period_end = ?
+                    """,
+                    (live_period_type, start_str, end_str),
+                )
+                if budget_row is not None:
+                    active_from_d = date.fromisoformat(str(budget_row["active_from"]))
+                    if active_from_d <= target_bounds.start:
+                        curr_bounds = periods.get_period_bounds(live_period_type, ref_date)
+                        conn.execute(
+                            "UPDATE budget_config SET active_from = ?, updated_at = ? WHERE id = 1",
+                            (curr_bounds.start.isoformat(), now_iso),
+                        )
+            else:
+                existing_snap = periods.get_period_snapshot(conn, live_period_type, start_str)
+                splits_to_save = (
+                    existing_snap.splits
+                    if existing_snap is not None
+                    else periods.current_splits_map(conn)
+                )
+                periods.upsert_period_snapshot(conn, target_bounds, 0, splits_to_save)
+                periods.reconcile_savings_for_dates(conn, [start_str])
+
+            return BudgetConfig(
+                period_type=live_period_type,
+                base_budget_vnd=0,
+                active_from=start_str,
+                updated_at=now_iso,
+            )
+
+        existing_snap = periods.get_period_snapshot(conn, live_period_type, start_str)
+        if existing_snap is not None:
+            splits_to_save = existing_snap.splits
+        else:
+            was_untracked = _is_period_untracked_in_conn(
+                conn,
+                live_period_type,
+                target_bounds,
+                is_current=False,
+                has_snapshot=False,
+            )
+            live_splits = periods.current_splits_map(conn)
+            if was_untracked:
+                splits_to_save = {slug: 0 for slug in live_splits}
+            else:
+                splits_to_save = live_splits
+
+        periods.upsert_period_snapshot(conn, target_bounds, amount_vnd, splits_to_save)
+        periods.reconcile_savings_for_dates(conn, [start_str])
+        return BudgetConfig(
+            period_type=live_period_type,
+            base_budget_vnd=amount_vnd,
+            active_from=start_str,
+            updated_at=now_iso,
+        )
 
 
 # ---------------------------------------------------------------------------
-# Categories & percentage splits
+# Categories & percentage splits (Current & Period-Scoped)
 # ---------------------------------------------------------------------------
+
+
+def _list_categories_for_period_in_conn(
+    conn: sqlite3.Connection,
+    *,
+    active_only: bool,
+    include_system: bool,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    as_of: date | None = None,
+) -> list[Category]:
+    clauses: list[str] = []
+    if not include_system:
+        clauses.append("is_system = 0")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    rows = conn.execute(f"SELECT * FROM categories {where} ORDER BY sort_order, id").fetchall()
+    all_cats = [_row_to_category(r) for r in rows]
+
+    if not _has_period_selector(period_offset, target_date, month):
+        return [c for c in all_cats if not active_only or c.is_active]
+
+    budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+    effective_period_type: PeriodType = (
+        budget_row["period_type"] if budget_row is not None else "monthly"
+    )
+    if as_of is not None:
+        ref_today = as_of
+    elif budget_row is not None:
+        active_from = date.fromisoformat(str(budget_row["active_from"]))
+        ref_today = max(date.today(), active_from)
+    else:
+        ref_today = date.today()
+
+    periods.close_completed_periods(conn, as_of=ref_today)
+    bounds, _, is_current, _ = _resolve_target_period(
+        effective_period_type,
+        ref_today,
+        period_offset=period_offset,
+        target_date=target_date,
+        month=month,
+    )
+    if is_current:
+        return [c for c in all_cats if not active_only or c.is_active]
+
+    start_str = bounds.start.isoformat()
+    snap = periods.get_period_snapshot(conn, effective_period_type, start_str)
+    if snap is not None:
+        resolved: list[Category] = []
+        for cat in all_cats:
+            if cat.is_system:
+                resolved.append(cat)
+                continue
+            is_act = cat.slug in snap.splits
+            pct = int(snap.splits[cat.slug]) if is_act else 0
+            updated = cat.model_copy(update={"is_active": is_act, "allocation_pct": pct})
+            if not active_only or updated.is_active:
+                resolved.append(updated)
+        return resolved
+
+    is_untracked = _is_period_untracked_in_conn(
+        conn,
+        effective_period_type,
+        bounds,
+        is_current=False,
+        has_snapshot=False,
+    )
+    if is_untracked:
+        resolved_untracked: list[Category] = []
+        for cat in all_cats:
+            updated = (
+                cat
+                if cat.is_system
+                else cat.model_copy(update={"allocation_pct": 0})
+            )
+            if not active_only or updated.is_active:
+                resolved_untracked.append(updated)
+        return resolved_untracked
+
+    return [c for c in all_cats if not active_only or c.is_active]
 
 
 def list_categories(
     *,
     active_only: bool = False,
     include_system: bool = False,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    as_of: date | None = None,
     db_path: Path | str | None = None,
 ) -> list[Category]:
-    """List preset categories ordered by ``sort_order``."""
-    clauses: list[str] = []
-    if active_only:
-        clauses.append("is_active = 1")
-    if not include_system:
-        clauses.append("is_system = 0")
-    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    """List preset categories ordered by ``sort_order`` (period-aware when selector provided)."""
     with db_session(db_path) as conn:
-        rows = conn.execute(f"SELECT * FROM categories {where} ORDER BY sort_order, id").fetchall()
-        return [_row_to_category(r) for r in rows]
+        return _list_categories_for_period_in_conn(
+            conn,
+            active_only=active_only,
+            include_system=include_system,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+            as_of=as_of,
+        )
 
 
 def resolve_category(
@@ -241,6 +592,7 @@ def resolve_category(
     identifier: str,
     *,
     include_system: bool = False,
+    active_slugs_override: set[str] | None = None,
 ) -> Category:
     """Resolve a category by slug, name, or unique prefix (case-insensitive)."""
     needle = identifier.strip().lower()
@@ -266,9 +618,16 @@ def resolve_category(
         if cat.name.lower() == needle:
             return cat
 
-    # Normalized slug prefix match (treat spaces / '&' loosely so "food" matches "food-drink")
+    def _is_cat_active(c: Category) -> bool:
+        if active_slugs_override is not None:
+            return c.slug in active_slugs_override
+        return c.is_active
+
+    # Normalized slug prefix match
     active_matches = [
-        c for c in allowed if c.is_active and (c.slug.lower().startswith(needle) or c.name.lower().startswith(needle))
+        c
+        for c in allowed
+        if _is_cat_active(c) and (c.slug.lower().startswith(needle) or c.name.lower().startswith(needle))
     ]
     if len(active_matches) == 1:
         return active_matches[0]
@@ -288,37 +647,97 @@ def resolve_category(
     raise ValueError(f"Unknown category {identifier!r}.")
 
 
+def _prepare_past_period_snapshot_edit(
+    conn: sqlite3.Connection,
+    bounds: periods.PeriodBounds,
+    effective_period_type: PeriodType,
+    live_base_budget_vnd: int,
+) -> tuple[int, dict[str, int]]:
+    """Return ``(base_budget_vnd_for_snapshot, mutable_splits_dict)`` for a past period."""
+    start_str = bounds.start.isoformat()
+    existing_snap = periods.get_period_snapshot(conn, effective_period_type, start_str)
+    if existing_snap is not None:
+        return existing_snap.budget_amount, dict(existing_snap.splits)
+
+    was_untracked = _is_period_untracked_in_conn(
+        conn,
+        effective_period_type,
+        bounds,
+        is_current=False,
+        has_snapshot=False,
+    )
+    live_splits = periods.current_splits_map(conn)
+    if was_untracked:
+        return 0, {slug: 0 for slug in live_splits}
+    return live_base_budget_vnd, dict(live_splits)
+
+
 def set_category_active(
     category: str,
     active: bool,
     *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
     as_of: date | None = None,
     db_path: Path | str | None = None,
 ) -> Category:
-    """Activate or deactivate a non-system preset category.
-
-    Deactivating a category automatically clears its ``allocation_pct`` to 0.
-    Updates the current period snapshot when a budget is configured.
-    """
+    """Activate or deactivate a non-system preset category (globally on current period, or snapshot-only on past period)."""
     with db_session(db_path) as conn:
-        budget_row = conn.execute("SELECT active_from FROM budget_config WHERE id = 1").fetchone()
-        if budget_row is not None:
+        budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+        effective_period_type: PeriodType = (
+            budget_row["period_type"] if budget_row is not None else "monthly"
+        )
+        live_base_budget_vnd = int(budget_row["base_budget_vnd"]) if budget_row is not None else 0
+
+        if as_of is not None:
+            ref_date = as_of
+        elif budget_row is not None:
             active_from = date.fromisoformat(str(budget_row["active_from"]))
-            ref_date = as_of if as_of is not None else max(date.today(), active_from)
+            ref_date = max(date.today(), active_from)
+        else:
+            ref_date = date.today()
+
+        if budget_row is not None:
             periods.close_completed_periods(conn, as_of=ref_date)
 
+        bounds, _, is_current, _ = _resolve_target_period(
+            effective_period_type,
+            ref_date,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+        )
+
         cat = resolve_category(conn, category, include_system=False)
+
+        if is_current:
+            if active:
+                conn.execute("UPDATE categories SET is_active = 1 WHERE id = ?", (cat.id,))
+            else:
+                conn.execute(
+                    "UPDATE categories SET is_active = 0, allocation_pct = 0 WHERE id = ?",
+                    (cat.id,),
+                )
+            _sync_current_snapshot_if_budget_set(conn, as_of=ref_date)
+            row = conn.execute("SELECT * FROM categories WHERE id = ?", (cat.id,)).fetchone()
+            assert row is not None
+            return _row_to_category(row)
+
+        # Past period: mutate ONLY this period's snapshot splits
+        snap_budget, snap_splits = _prepare_past_period_snapshot_edit(
+            conn,
+            bounds,
+            effective_period_type,
+            live_base_budget_vnd,
+        )
         if active:
-            conn.execute("UPDATE categories SET is_active = 1 WHERE id = ?", (cat.id,))
+            snap_splits.setdefault(cat.slug, 0)
         else:
-            conn.execute(
-                "UPDATE categories SET is_active = 0, allocation_pct = 0 WHERE id = ?",
-                (cat.id,),
-            )
-        _sync_current_snapshot_if_budget_set(conn, as_of=as_of)
-        row = conn.execute("SELECT * FROM categories WHERE id = ?", (cat.id,)).fetchone()
-        assert row is not None
-        return _row_to_category(row)
+            snap_splits.pop(cat.slug, None)
+        periods.upsert_period_snapshot(conn, bounds, snap_budget, snap_splits)
+        pct = snap_splits.get(cat.slug, 0) if active else 0
+        return cat.model_copy(update={"is_active": active, "allocation_pct": pct})
 
 
 def _get_splits_in_conn(conn: sqlite3.Connection) -> tuple[list[Category], int]:
@@ -330,41 +749,124 @@ def _get_splits_in_conn(conn: sqlite3.Connection) -> tuple[list[Category], int]:
     return cats, 100 - total_pct
 
 
-def get_splits(*, db_path: Path | str | None = None) -> tuple[list[Category], int]:
-    """Return ``(active_categories, unallocated_saved_pct)``."""
+def get_splits(
+    *,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
+    as_of: date | None = None,
+    db_path: Path | str | None = None,
+) -> tuple[list[Category], int]:
+    """Return ``(active_categories, unallocated_saved_pct)`` for current or selected period."""
     with db_session(db_path) as conn:
-        return _get_splits_in_conn(conn)
+        if not _has_period_selector(period_offset, target_date, month):
+            return _get_splits_in_conn(conn)
+        cats = _list_categories_for_period_in_conn(
+            conn,
+            active_only=True,
+            include_system=False,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+            as_of=as_of,
+        )
+        total_pct = sum(c.allocation_pct for c in cats)
+        return cats, 100 - total_pct
 
 
 def set_splits(
     splits: dict[str, int],
     *,
     replace: bool = False,
+    period_offset: int = 0,
+    target_date: date | str | None = None,
+    month: str | None = None,
     as_of: date | None = None,
     db_path: Path | str | None = None,
 ) -> tuple[list[Category], int]:
-    """Set category budget percentage splits and persist the current period snapshot.
+    """Set category budget percentage splits.
 
-    Validates that each percentage is an integer in ``[0, 100]``, rejects assigning
-    ``> 0%`` to inactive categories, rejects the system ``Saved`` category, and
-    ensures the resulting sum is ``<= 100%``. Unallocated percentage becomes ``Saved``.
+    - Current period (`offset == 0`): updates global ``categories`` AND upserts
+      the current period's snapshot in ``period_snapshots``.
+    - Past period (`offset < 0`): ONLY upserts that past period's snapshot in
+      ``period_snapshots`` without altering global ``categories`` or any other period.
     """
     with db_session(db_path) as conn:
-        budget_row = conn.execute("SELECT active_from FROM budget_config WHERE id = 1").fetchone()
-        if budget_row is not None:
+        budget_row = conn.execute("SELECT * FROM budget_config WHERE id = 1").fetchone()
+        effective_period_type: PeriodType = (
+            budget_row["period_type"] if budget_row is not None else "monthly"
+        )
+        live_base_budget_vnd = int(budget_row["base_budget_vnd"]) if budget_row is not None else 0
+
+        if as_of is not None:
+            ref_date = as_of
+        elif budget_row is not None:
             active_from = date.fromisoformat(str(budget_row["active_from"]))
-            ref_date = as_of if as_of is not None else max(date.today(), active_from)
+            ref_date = max(date.today(), active_from)
+        else:
+            ref_date = date.today()
+
+        if budget_row is not None:
             periods.close_completed_periods(conn, as_of=ref_date)
 
-        active_rows = conn.execute(
-            "SELECT * FROM categories WHERE is_active = 1 AND is_system = 0 ORDER BY sort_order, id"
-        ).fetchall()
-        active_by_id = {int(r["id"]): _row_to_category(r) for r in active_rows}
+        bounds, _, is_current, _ = _resolve_target_period(
+            effective_period_type,
+            ref_date,
+            period_offset=period_offset,
+            target_date=target_date,
+            month=month,
+        )
 
-        if replace:
-            target_pcts: dict[int, int] = {cid: 0 for cid in active_by_id}
-        else:
-            target_pcts = {cid: cat.allocation_pct for cid, cat in active_by_id.items()}
+        if is_current:
+            active_rows = conn.execute(
+                "SELECT * FROM categories WHERE is_active = 1 AND is_system = 0 ORDER BY sort_order, id"
+            ).fetchall()
+            active_by_id = {int(r["id"]): _row_to_category(r) for r in active_rows}
+
+            if replace:
+                target_pcts: dict[int, int] = {cid: 0 for cid in active_by_id}
+            else:
+                target_pcts = {cid: cat.allocation_pct for cid, cat in active_by_id.items()}
+
+            for key, pct in splits.items():
+                if isinstance(pct, bool) or not isinstance(pct, int):
+                    raise ValueError(f"Split percentage for {key!r} must be an integer, got {pct!r}.")
+                if pct < 0 or pct > 100:
+                    raise ValueError(f"Split percentage for {key!r} must be between 0 and 100, got {pct}.")
+
+                cat = resolve_category(conn, key, include_system=False)
+                if not cat.is_active:
+                    if pct > 0:
+                        raise ValueError(
+                            f"Category '{cat.name}' is inactive. Activate it first before setting a split."
+                        )
+                    continue
+                target_pcts[cat.id] = pct
+
+            total_pct = sum(target_pcts.values())
+            if total_pct > 100:
+                raise ValueError(
+                    f"Total category split is {total_pct}%, which exceeds 100%. Reduce allocations by {total_pct - 100}%."
+                )
+
+            conn.executemany(
+                "UPDATE categories SET allocation_pct = ? WHERE id = ?",
+                [(pct, cid) for cid, pct in target_pcts.items()],
+            )
+            _sync_current_snapshot_if_budget_set(conn, as_of=ref_date)
+            return _get_splits_in_conn(conn)
+
+        # Past period: validate and update ONLY this period's snapshot splits
+        snap_budget, snap_splits = _prepare_past_period_snapshot_edit(
+            conn,
+            bounds,
+            effective_period_type,
+            live_base_budget_vnd,
+        )
+        active_slugs = set(snap_splits.keys())
+        target_slug_pcts: dict[str, int] = (
+            {slug: 0 for slug in snap_splits} if replace else dict(snap_splits)
+        )
 
         for key, pct in splits.items():
             if isinstance(pct, bool) or not isinstance(pct, int):
@@ -372,27 +874,38 @@ def set_splits(
             if pct < 0 or pct > 100:
                 raise ValueError(f"Split percentage for {key!r} must be between 0 and 100, got {pct}.")
 
-            cat = resolve_category(conn, key, include_system=False)
-            if not cat.is_active:
+            cat = resolve_category(
+                conn,
+                key,
+                include_system=False,
+                active_slugs_override=active_slugs,
+            )
+            if cat.slug not in active_slugs:
                 if pct > 0:
                     raise ValueError(
-                        f"Category '{cat.name}' is inactive. Activate it first before setting a split."
+                        f"Category '{cat.name}' is inactive in this period. Activate it first before setting a split."
                     )
                 continue
-            target_pcts[cat.id] = pct
+            target_slug_pcts[cat.slug] = pct
 
-        total_pct = sum(target_pcts.values())
+        total_pct = sum(target_slug_pcts.values())
         if total_pct > 100:
             raise ValueError(
                 f"Total category split is {total_pct}%, which exceeds 100%. Reduce allocations by {total_pct - 100}%."
             )
 
-        conn.executemany(
-            "UPDATE categories SET allocation_pct = ? WHERE id = ?",
-            [(pct, cid) for cid, pct in target_pcts.items()],
-        )
-        _sync_current_snapshot_if_budget_set(conn, as_of=as_of)
-        return _get_splits_in_conn(conn)
+        periods.upsert_period_snapshot(conn, bounds, snap_budget, target_slug_pcts)
+        all_rows = conn.execute(
+            "SELECT * FROM categories WHERE is_system = 0 ORDER BY sort_order, id"
+        ).fetchall()
+        period_active_cats = [
+            _row_to_category(r).model_copy(
+                update={"is_active": True, "allocation_pct": target_slug_pcts[str(r["slug"])]}
+            )
+            for r in all_rows
+            if str(r["slug"]) in target_slug_pcts
+        ]
+        return period_active_cats, 100 - total_pct
 
 
 # ---------------------------------------------------------------------------
@@ -706,22 +1219,6 @@ def _compute_period_summary_in_conn(
     start_str = bounds.start.isoformat()
     end_str = bounds.end.isoformat()
 
-    snap = (
-        None
-        if is_current
-        else periods.get_period_snapshot(conn, effective_period_type, start_str)
-    )
-    if snap is not None:
-        has_budget = snap.budget_amount > 0 or has_live_budget
-        summary_period_type: PeriodType | None = effective_period_type if has_budget else None
-        base_budget_vnd = snap.budget_amount
-        snapshot_splits: dict[str, int] | None = snap.splits
-    else:
-        has_budget = has_live_budget
-        summary_period_type = effective_period_type if has_live_budget else None
-        base_budget_vnd = live_base_budget_vnd
-        snapshot_splits = None
-
     totals = conn.execute(
         """
         SELECT
@@ -736,6 +1233,39 @@ def _compute_period_summary_in_conn(
     tx_count = int(totals["tx_count"]) if totals else 0
     extra_income_vnd = int(totals["extra_income_vnd"]) if totals else 0
     total_expense_vnd = int(totals["total_expense_vnd"]) if totals else 0
+
+    snap = periods.get_period_snapshot(conn, effective_period_type, start_str)
+    if is_current:
+        is_untracked = snap is not None and snap.budget_amount == 0 and tx_count == 0
+    elif snap is not None:
+        is_untracked = snap.budget_amount == 0 and tx_count == 0
+    else:
+        is_untracked = _is_period_untracked_in_conn(
+            conn,
+            effective_period_type,
+            bounds,
+            is_current=False,
+            has_snapshot=False,
+            tx_count=tx_count,
+        )
+
+    if is_untracked:
+        has_budget = has_live_budget
+        summary_period_type: PeriodType | None = (
+            effective_period_type if has_live_budget else None
+        )
+        base_budget_vnd = 0
+        snapshot_splits: dict[str, int] | None = None
+    elif snap is not None:
+        has_budget = snap.budget_amount > 0 or has_live_budget
+        summary_period_type = effective_period_type if has_budget else None
+        base_budget_vnd = snap.budget_amount
+        snapshot_splits = None if is_current else snap.splits
+    else:
+        has_budget = has_live_budget
+        summary_period_type = effective_period_type if has_live_budget else None
+        base_budget_vnd = live_base_budget_vnd
+        snapshot_splits = None
 
     total_inflow_vnd = base_budget_vnd + extra_income_vnd
     net_cashflow_vnd = total_inflow_vnd - total_expense_vnd
@@ -766,7 +1296,11 @@ def _compute_period_summary_in_conn(
     pct_sum = 0
     for r in cat_rows:
         live_cat = _row_to_category(r)
-        if snapshot_splits is not None:
+        if is_untracked:
+            is_active = live_cat.is_active
+            alloc_pct = 0
+            cat = live_cat.model_copy(update={"allocation_pct": 0})
+        elif snapshot_splits is not None:
             is_active = live_cat.slug in snapshot_splits
             alloc_pct = int(snapshot_splits[live_cat.slug]) if is_active else 0
             cat = live_cat.model_copy(
@@ -800,8 +1334,13 @@ def _compute_period_summary_in_conn(
             )
         )
 
-    unallocated_pct = max(0, 100 - pct_sum)
-    saved_allocated_vnd = base_budget_vnd - allocated_sum if has_budget else 0
+    if is_untracked:
+        unallocated_pct = 0
+        saved_allocated_vnd = 0
+    else:
+        unallocated_pct = max(0, 100 - pct_sum)
+        saved_allocated_vnd = base_budget_vnd - allocated_sum if has_budget else 0
+
     comparison = _compute_comparison(conn, bounds, total_expense_vnd)
 
     summary = PeriodSummary(
@@ -812,6 +1351,7 @@ def _compute_period_summary_in_conn(
         period_offset=resolved_offset,
         period_label=periods.format_period_label(bounds),
         is_current_period=is_current,
+        is_untracked=is_untracked,
         can_go_next=can_go_next,
         base_budget_vnd=base_budget_vnd,
         extra_income_vnd=extra_income_vnd,
@@ -974,6 +1514,7 @@ def get_dashboard(
             period_offset=summary.period_offset,
             period_label=summary.period_label,
             is_current_period=summary.is_current_period,
+            is_untracked=summary.is_untracked,
             can_go_next=summary.can_go_next,
             base_budget_vnd=summary.base_budget_vnd,
             extra_income_vnd=summary.extra_income_vnd,

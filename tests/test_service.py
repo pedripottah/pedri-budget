@@ -24,7 +24,14 @@ def test_budget_set_and_update() -> None:
     assert updated.active_from == "2026-12-01"
 
     with pytest.raises(ValueError):
-        service.set_budget(0, "monthly")
+        service.set_budget(-100, "monthly")
+    with pytest.raises(ValueError):
+        service.set_budget("abc", "monthly")
+
+    # Saving 0 clears the current period cleanly
+    cleared = service.set_budget(0, "monthly", as_of=date(2026, 12, 22))
+    assert cleared.base_budget_vnd == 0
+    assert service.get_budget(as_of=date(2026, 12, 22)) is None
 
 
 def test_splits_validation_and_saved_remainder() -> None:
@@ -288,12 +295,14 @@ def test_period_snapshots_preserve_historical_budget_and_splits() -> None:
     assert nov_by_slug["travel"].allocation_pct == 35
     assert "shopping" not in nov_by_slug
 
-    # Inspect September (no snapshot existed yet) -> falls back gracefully to current budget & splits
+    # Inspect September (untouched past period: no snapshot, no tx, no sweep) -> zero leak
     sep_dash = service.get_dashboard(period_offset=-3, as_of=date(2026, 12, 24))
     assert sep_dash.period_label == "Sep 2026"
-    assert sep_dash.base_budget_vnd == 12_000_000
-    sep_by_slug = {c.category.slug: c for c in sep_dash.categories}
-    assert sep_by_slug["food-drink"].allocation_pct == 50
+    assert sep_dash.is_untracked is True
+    assert sep_dash.base_budget_vnd == 0
+    assert sep_dash.total_inflow_vnd == 0
+    assert sep_dash.remaining_budget_vnd == 0
+    assert all(c.allocated_vnd == 0 for c in sep_dash.categories)
 
 
 def test_past_period_mutations_reconcile_saved_sweeps_accurately() -> None:
@@ -380,3 +389,278 @@ def test_future_clamping_and_comparison_edge_cases() -> None:
     curr_up = service.get_dashboard(as_of=date(2026, 12, 24))
     assert curr_up.comparison.expense_delta_vnd == 250_000
     assert curr_up.comparison.expense_delta_pct == 25.0
+
+
+def test_untouched_past_periods_and_scoped_edits_monthly(isolated_db: Path) -> None:
+    # Configure current month (Dec 2026): 10M, food=40%, shopping=20%
+    service.set_budget("10m", "monthly", as_of=date(2026, 12, 24))
+    service.set_splits({"food": 40, "shopping": 20}, replace=True, as_of=date(2026, 12, 24))
+
+    # Untouched Nov (-1) and Oct (-2) must NOT leak current global budget
+    nov_untracked = service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24))
+    oct_untracked = service.get_dashboard(period_offset=-2, as_of=date(2026, 12, 24))
+    for untracked in (nov_untracked, oct_untracked):
+        assert untracked.is_untracked is True
+        assert untracked.base_budget_vnd == 0
+        assert untracked.total_inflow_vnd == 0
+        assert untracked.total_expense_vnd == 0
+        assert untracked.remaining_budget_vnd == 0
+        assert untracked.unallocated_pct == 0
+        assert untracked.saved_allocated_vnd == 0
+        assert all(c.allocated_vnd == 0 for c in untracked.categories)
+
+    # Merely browsing untouched past periods must NOT insert fake snapshots or sweeps
+    conn = sqlite3.connect(str(isolated_db))
+    try:
+        snaps = conn.execute("SELECT period_start FROM period_snapshots").fetchall()
+        sweeps = conn.execute("SELECT COUNT(*) FROM savings_entries").fetchone()[0]
+        assert [r[0] for r in snaps] == ["2026-12-01"]
+        assert sweeps == 0
+    finally:
+        conn.close()
+
+    # Editing current period's budget to 15M must leave untouched Nov & Oct at 0
+    service.set_budget("15m", "monthly", as_of=date(2026, 12, 24))
+    assert service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24)).base_budget_vnd == 0
+    assert service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24)).is_untracked is True
+
+    # Switching cadence on a past period is rejected
+    with pytest.raises(ValueError, match="current period"):
+        service.set_budget("6m", "weekly", period_offset=-1, as_of=date(2026, 12, 24))
+
+    # Scoped edit on Nov (-1): 6M budget, disable shopping, enable travel=35%, food=25%
+    service.set_budget("6m", period_offset=-1, as_of=date(2026, 12, 24))
+    service.set_category_active("shopping", False, period_offset=-1, as_of=date(2026, 12, 24))
+    service.set_category_active("travel", True, period_offset=-1, as_of=date(2026, 12, 24))
+    service.set_splits({"food": 25, "travel": 35}, replace=True, period_offset=-1, as_of=date(2026, 12, 24))
+
+    nov_edited = service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24))
+    assert nov_edited.is_untracked is False
+    assert nov_edited.base_budget_vnd == 6_000_000
+    nov_cats = {c.category.slug: c for c in nov_edited.categories}
+    assert nov_cats["food-drink"].allocation_pct == 25
+    assert nov_cats["food-drink"].allocated_vnd == 1_500_000
+    assert nov_cats["travel"].allocation_pct == 35
+    assert "shopping" not in nov_cats
+
+    # Current Dec (0) and untouched Oct (-2) remain completely unchanged
+    dec_curr = service.get_dashboard(period_offset=0, as_of=date(2026, 12, 24))
+    assert dec_curr.base_budget_vnd == 15_000_000
+    dec_cats = {c.category.slug: c for c in dec_curr.categories}
+    assert dec_cats["food-drink"].allocation_pct == 40
+    assert dec_cats["shopping"].allocation_pct == 20
+    assert "travel" not in dec_cats
+
+    oct_still_untracked = service.get_dashboard(period_offset=-2, as_of=date(2026, 12, 24))
+    assert oct_still_untracked.is_untracked is True
+    assert oct_still_untracked.base_budget_vnd == 0
+
+
+def test_untouched_past_periods_and_scoped_edits_weekly() -> None:
+    # Configure current week (Dec 21–27, 2026): 2M weekly, food=50%, transport=15%
+    service.set_budget("2m", "weekly", as_of=date(2026, 12, 24))
+    service.set_splits({"food": 50, "transport": 15}, replace=True, as_of=date(2026, 12, 24))
+
+    w_prev1 = service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24))
+    w_prev2 = service.get_dashboard(period_offset=-2, as_of=date(2026, 12, 24))
+    assert w_prev1.period_label == "Dec 14–20, 2026"
+    assert w_prev1.is_untracked is True
+    assert w_prev1.base_budget_vnd == 0
+    assert w_prev1.remaining_budget_vnd == 0
+    assert all(c.allocated_vnd == 0 for c in w_prev1.categories)
+    assert w_prev2.is_untracked is True
+    assert w_prev2.base_budget_vnd == 0
+
+    # Updating current week's budget to 3M must NOT affect untouched past weeks
+    service.set_budget("3m", "weekly", as_of=date(2026, 12, 24))
+    assert service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24)).base_budget_vnd == 0
+    assert service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24)).is_untracked is True
+
+    # Scoped edit on week -1 (Dec 14–20): 1.8M budget, food=30%, entertainment=20%
+    service.set_budget("1.8m", period_offset=-1, as_of=date(2026, 12, 24))
+    service.set_splits(
+        {"food": 30, "entertainment": 20},
+        replace=True,
+        period_offset=-1,
+        as_of=date(2026, 12, 24),
+    )
+
+    w_prev1_after = service.get_dashboard(period_offset=-1, as_of=date(2026, 12, 24))
+    assert w_prev1_after.is_untracked is False
+    assert w_prev1_after.base_budget_vnd == 1_800_000
+    w1_cats = {c.category.slug: c for c in w_prev1_after.categories}
+    assert w1_cats["food-drink"].allocation_pct == 30
+    assert w1_cats["entertainment"].allocation_pct == 20
+    assert w1_cats["transport"].allocation_pct == 0
+
+    # Current week (0) and untouched week (-2) remain unchanged
+    w_curr = service.get_dashboard(period_offset=0, as_of=date(2026, 12, 24))
+    assert w_curr.base_budget_vnd == 3_000_000
+    curr_cats = {c.category.slug: c for c in w_curr.categories}
+    assert curr_cats["food-drink"].allocation_pct == 50
+    assert curr_cats["transport"].allocation_pct == 15
+
+    w_prev2_after = service.get_dashboard(period_offset=-2, as_of=date(2026, 12, 24))
+    assert w_prev2_after.is_untracked is True
+    assert w_prev2_after.base_budget_vnd == 0
+
+
+def test_editing_swept_past_period_budget_reconciles_saved_entry() -> None:
+    # Start in Nov 2026 with 5M budget and 1M expense -> sweeps 4M into Saved in Dec
+    service.set_budget("5m", "monthly", as_of=date(2026, 11, 10))
+    service.add_transaction("1m", "food", tx_date="2026-11-15")
+    assert service.get_dashboard(as_of=date(2026, 12, 24)).cumulative_saved_vnd == 4_000_000
+
+    # Edit Nov (-1) budget from 5M to 6.5M -> Nov's swept Saved reconciles to 5.5M, Dec stays 5M
+    service.set_budget("6.5m", period_offset=-1, as_of=date(2026, 12, 24))
+    dec = service.get_dashboard(period_offset=0, as_of=date(2026, 12, 24))
+    assert dec.base_budget_vnd == 5_000_000
+    assert dec.cumulative_saved_vnd == 5_500_000
+
+
+@pytest.mark.parametrize("cadence", ["monthly", "weekly"])
+@pytest.mark.parametrize("clear_input", [0, "0", "", "   ", None])
+def test_clear_past_period_empty_returns_to_untracked(
+    isolated_db: Path,
+    cadence: str,
+    clear_input: int | str | None,
+) -> None:
+    ref = date(2026, 12, 24)
+    service.set_budget("10m", cadence, as_of=ref)  # type: ignore[arg-type]
+    service.set_budget("4m", period_offset=-1, as_of=ref)
+
+    populated = service.get_dashboard(period_offset=-1, as_of=ref)
+    assert populated.is_untracked is False
+    assert populated.base_budget_vnd == 4_000_000
+
+    # Clear past period -1 -> snapshot removed, returns to is_untracked=True
+    cleared_cfg = service.set_budget(clear_input, period_offset=-1, as_of=ref)
+    assert cleared_cfg.base_budget_vnd == 0
+
+    after = service.get_dashboard(period_offset=-1, as_of=ref)
+    assert after.is_untracked is True
+    assert after.base_budget_vnd == 0
+    assert after.remaining_budget_vnd == 0
+    assert service.get_budget(period_offset=-1, as_of=ref) is None
+
+    # Current period remains completely intact
+    curr = service.get_dashboard(period_offset=0, as_of=ref)
+    assert curr.is_untracked is False
+    assert curr.base_budget_vnd == 10_000_000
+
+    # No lingering snapshot row for past period -1
+    conn = sqlite3.connect(str(isolated_db))
+    try:
+        rows = conn.execute(
+            "SELECT period_start FROM period_snapshots WHERE period_type = ?",
+            (cadence,),
+        ).fetchall()
+        assert [r[0] for r in rows] == [curr.period_start]
+    finally:
+        conn.close()
+
+
+@pytest.mark.parametrize("cadence", ["monthly", "weekly"])
+def test_clear_past_period_with_stale_zero_activity_sweep_removes_sweep(cadence: str) -> None:
+    start_ref = date(2026, 11, 5) if cadence == "monthly" else date(2026, 12, 8)
+    curr_ref = date(2026, 12, 24) if cadence == "monthly" else date(2026, 12, 16)
+
+    # Set budget in prior period with zero transactions; rollover creates a sweep
+    service.set_budget("5m", cadence, as_of=start_ref)  # type: ignore[arg-type]
+    before_curr = service.get_dashboard(period_offset=0, as_of=curr_ref)
+    assert before_curr.cumulative_saved_vnd == 5_000_000
+
+    # Clearing that zero-activity past period removes snapshot & stale sweep
+    service.set_budget(0, period_offset=-1, as_of=curr_ref)
+    past = service.get_dashboard(period_offset=-1, as_of=curr_ref)
+    assert past.is_untracked is True
+    assert past.base_budget_vnd == 0
+
+    # Cumulative saved drops stale sweep, and current period keeps its global 5M budget
+    after_curr = service.get_dashboard(period_offset=0, as_of=curr_ref)
+    assert after_curr.cumulative_saved_vnd == 0
+    assert after_curr.base_budget_vnd == 5_000_000
+    assert after_curr.is_untracked is False
+
+
+@pytest.mark.parametrize("cadence", ["monthly", "weekly"])
+def test_clear_current_period_does_not_mutate_other_periods_or_global_default(
+    cadence: str,
+) -> None:
+    ref = date(2026, 12, 24)
+    service.set_budget("10m", cadence, as_of=ref)  # type: ignore[arg-type]
+    service.set_splits({"food": 40, "shopping": 20}, replace=True, as_of=ref)
+    service.set_budget("6m", period_offset=-1, as_of=ref)
+
+    # Clear current period with blank string
+    cleared = service.set_budget("", period_offset=0, as_of=ref)
+    assert cleared.base_budget_vnd == 0
+    assert service.get_budget(period_offset=0, as_of=ref) is None
+
+    # Current period with 0 transactions becomes is_untracked=True, budget=0
+    curr_empty = service.get_dashboard(period_offset=0, as_of=ref)
+    assert curr_empty.is_current_period is True
+    assert curr_empty.is_untracked is True
+    assert curr_empty.base_budget_vnd == 0
+    assert curr_empty.remaining_budget_vnd == 0
+
+    # Past period (-1) and untouched (-2) remain untouched
+    past_1 = service.get_dashboard(period_offset=-1, as_of=ref)
+    assert past_1.is_untracked is False
+    assert past_1.base_budget_vnd == 6_000_000
+
+    past_2 = service.get_dashboard(period_offset=-2, as_of=ref)
+    assert past_2.is_untracked is True
+    assert past_2.base_budget_vnd == 0
+
+    # Adding a transaction in cleared current period shows real cashflow against 0 VND budget
+    tx = service.add_transaction("250k", "food", tx_date=ref.isoformat(), note="dinner")
+    curr_with_tx = service.get_dashboard(period_offset=0, as_of=ref)
+    assert curr_with_tx.is_untracked is False
+    assert curr_with_tx.base_budget_vnd == 0
+    assert curr_with_tx.total_expense_vnd == 250_000
+    assert curr_with_tx.net_cashflow_vnd == -250_000
+    assert curr_with_tx.remaining_budget_vnd == -250_000
+
+    # Deleting the transaction returns current period back to is_untracked=True
+    service.delete_transaction(tx.id)
+    assert service.get_dashboard(period_offset=0, as_of=ref).is_untracked is True
+
+    # Global default budget (10M) was NOT wiped: advancing to next period inherits 10M
+    next_ref = date(2027, 1, 10) if cadence == "monthly" else date(2026, 12, 29)
+    next_curr = service.get_dashboard(period_offset=0, as_of=next_ref)
+    assert next_curr.base_budget_vnd == 10_000_000
+    assert next_curr.is_untracked is False
+
+
+@pytest.mark.parametrize("cadence", ["monthly", "weekly"])
+def test_clear_past_period_with_transactions_keeps_zero_budget_and_reconciles_saved(
+    cadence: str,
+) -> None:
+    start_ref = date(2026, 11, 5) if cadence == "monthly" else date(2026, 12, 8)
+    tx_date = "2026-11-12" if cadence == "monthly" else "2026-12-09"
+    curr_ref = date(2026, 12, 24) if cadence == "monthly" else date(2026, 12, 16)
+
+    # Prior period has 5M budget, 800k extra income, 300k expense -> sweeps 5.5M into Saved
+    service.set_budget("5m", cadence, as_of=start_ref)  # type: ignore[arg-type]
+    service.add_transaction("800k", "other", tx_date=tx_date, tx_type="income")
+    service.add_transaction("300k", "food", tx_date=tx_date, tx_type="expense")
+
+    assert service.get_dashboard(period_offset=0, as_of=curr_ref).cumulative_saved_vnd == 5_500_000
+
+    # Clear prior period budget -> budget_amount=0 (no fallback to 5M), Saved reconciles to 500k
+    service.set_budget(0, period_offset=-1, as_of=curr_ref)
+    # Idempotent second clear
+    service.set_budget("", period_offset=-1, as_of=curr_ref)
+
+    past = service.get_dashboard(period_offset=-1, as_of=curr_ref)
+    assert past.is_untracked is False
+    assert past.base_budget_vnd == 0
+    assert past.extra_income_vnd == 800_000
+    assert past.total_expense_vnd == 300_000
+    assert past.net_cashflow_vnd == 500_000
+    assert past.remaining_budget_vnd == 500_000
+
+    curr = service.get_dashboard(period_offset=0, as_of=curr_ref)
+    assert curr.base_budget_vnd == 5_000_000
+    assert curr.cumulative_saved_vnd == 500_000

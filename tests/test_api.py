@@ -340,3 +340,127 @@ def test_dashboard_period_navigation_month_clamping_and_comparison() -> None:
     # 5. Malformed month returns 400
     bad_mon = client.get("/api/dashboard?month=not-a-month")
     assert bad_mon.status_code == 400
+
+
+def test_api_untouched_periods_and_scoped_updates_monthly_and_weekly() -> None:
+    for cadence in ("monthly", "weekly"):
+        client = _make_client()
+        # Reset/set current cadence budget & splits
+        assert client.put("/api/budget", json={"amount": "8m", "period_type": cadence}).status_code == 200
+        assert (
+            client.put(
+                "/api/splits",
+                json={"splits": {"food-drink": 45, "shopping": 15}, "replace": True},
+            ).status_code
+            == 200
+        )
+
+        # Untouched past period (-3) returns is_untracked=True and 0 budget
+        untracked = client.get("/api/dashboard?offset=-3").json()
+        assert untracked["is_untracked"] is True
+        assert untracked["base_budget_vnd"] == 0
+        assert untracked["remaining_budget_vnd"] == 0
+
+        # Updating current period budget to 10M must not leak into untouched -3 or -4
+        assert client.put("/api/budget", json={"amount": "10m", "period_type": cadence}).status_code == 200
+        assert client.get("/api/dashboard?offset=-3").json()["base_budget_vnd"] == 0
+        assert client.get("/api/dashboard?offset=-3").json()["is_untracked"] is True
+
+        # Reject cadence switch on past period
+        other_cadence = "weekly" if cadence == "monthly" else "monthly"
+        assert (
+            client.put(
+                "/api/budget?offset=-3",
+                json={"amount": "4m", "period_type": other_cadence},
+            ).status_code
+            == 400
+        )
+
+        # Scoped budget, category toggle, and splits on offset=-3
+        assert client.put("/api/budget?offset=-3", json={"amount": "4m"}).status_code == 200
+        assert (
+            client.patch("/api/categories/travel?offset=-3", json={"is_active": True}).status_code
+            == 200
+        )
+        assert (
+            client.put(
+                "/api/splits?offset=-3",
+                json={"splits": {"food-drink": 20, "travel": 30}, "replace": True},
+            ).status_code
+            == 200
+        )
+
+        edited_past = client.get("/api/dashboard?offset=-3").json()
+        assert edited_past["is_untracked"] is False
+        assert edited_past["base_budget_vnd"] == 4_000_000
+        past_cats = {c["category"]["slug"]: c for c in edited_past["categories"]}
+        assert past_cats["food-drink"]["allocation_pct"] == 20
+        assert past_cats["travel"]["allocation_pct"] == 30
+
+        # Current period (0) and adjacent untouched period (-4) remain unchanged
+        curr = client.get("/api/dashboard").json()
+        assert curr["base_budget_vnd"] == 10_000_000
+        curr_cats = {c["category"]["slug"]: c for c in curr["categories"]}
+        assert curr_cats["food-drink"]["allocation_pct"] == 45
+        assert "travel" not in curr_cats
+
+        still_untracked = client.get("/api/dashboard?offset=-4").json()
+        assert still_untracked["is_untracked"] is True
+        assert still_untracked["base_budget_vnd"] == 0
+
+
+def test_api_clear_budget_past_and_current_monthly_and_weekly() -> None:
+    today = date.today()
+    for cadence in ("monthly", "weekly"):
+        client = _make_client()
+        assert client.put("/api/budget", json={"amount": "9m", "period_type": cadence}).status_code == 200
+        assert client.put("/api/budget?offset=-2", json={"amount": "4m"}).status_code == 200
+
+        # 1. Clear past period (-2, no tx) using 0 / "" / None -> returns to is_untracked=True
+        for payload in ({"amount": 0}, {"amount": ""}, {"amount": None}):
+            assert client.put("/api/budget?offset=-2", json={"amount": "4m"}).status_code == 200
+            res_clear = client.put("/api/budget?offset=-2", json=payload)
+            assert res_clear.status_code == 200
+            assert res_clear.json()["budget"]["base_budget_vnd"] == 0
+            past_dash = client.get("/api/dashboard?offset=-2").json()
+            assert past_dash["is_untracked"] is True
+            assert past_dash["base_budget_vnd"] == 0
+            assert client.get("/api/budget?offset=-2").json() == {"budget": None}
+
+        # 2. Clear past period (-1) WITH transactions -> budget=0, no fallback to 9M
+        curr_bounds = periods.get_period_bounds(cadence, today)  # type: ignore[arg-type]
+        prev_bounds = periods.prev_period(curr_bounds)
+        assert (
+            client.post(
+                "/api/transactions",
+                json={
+                    "amount": "350k",
+                    "category": "food-drink",
+                    "tx_date": prev_bounds.start.isoformat(),
+                },
+            ).status_code
+            == 201
+        )
+        assert client.put("/api/budget?offset=-1", json={"amount": "5m"}).status_code == 200
+        assert client.put("/api/budget?offset=-1", json={"amount": "0"}).status_code == 200
+        prev_dash = client.get("/api/dashboard?offset=-1").json()
+        assert prev_dash["is_untracked"] is False
+        assert prev_dash["base_budget_vnd"] == 0
+        assert prev_dash["total_expense_vnd"] == 350_000
+        assert prev_dash["remaining_budget_vnd"] == -350_000
+
+        # 3. Clear current period (0, no tx) -> is_untracked=True without touching past periods
+        assert client.put("/api/budget?offset=-2", json={"amount": "3m"}).status_code == 200
+        res_clear_curr = client.put("/api/budget", json={"amount": ""})
+        assert res_clear_curr.status_code == 200
+        assert res_clear_curr.json()["budget"]["base_budget_vnd"] == 0
+
+        curr_dash = client.get("/api/dashboard").json()
+        assert curr_dash["is_current_period"] is True
+        assert curr_dash["is_untracked"] is True
+        assert curr_dash["base_budget_vnd"] == 0
+        assert client.get("/api/budget").json() == {"budget": None}
+
+        # Past -2 (3m) and past -1 (0 with 350k spend) remain intact
+        assert client.get("/api/dashboard?offset=-2").json()["base_budget_vnd"] == 3_000_000
+        assert client.get("/api/dashboard?offset=-1").json()["total_expense_vnd"] == 350_000

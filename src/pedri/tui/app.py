@@ -101,7 +101,9 @@ class PedriApp(App[None]):
             return
         if isinstance(self.screen, BudgetSplitsScreen):
             return
-        self.push_screen(BudgetSplitsScreen())
+        home = self._get_home_screen()
+        offset = home.period_offset if home is not None else 0
+        self.push_screen(BudgetSplitsScreen(period_offset=offset))
 
     def action_show_home(self) -> None:
         if isinstance(self.screen, QuickLogModal):

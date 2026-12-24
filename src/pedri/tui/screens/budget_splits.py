@@ -1,4 +1,4 @@
-"""Budget & Splits screen: configure weekly/monthly budget, toggle 19 presets, adjust % splits with arrow navigation."""
+"""Budget & Splits screen: period-scoped budget/splits editor with arrow-key navigation."""
 
 from __future__ import annotations
 
@@ -10,7 +10,7 @@ from textual.screen import Screen
 from textual.widget import Widget
 from textual.widgets import Button, Footer, Input, Static, Switch
 
-from pedri.core import service
+from pedri.core import periods, service
 from pedri.core.models import Category, PeriodType, format_vnd, parse_vnd
 from pedri.tui.icons import category_icon
 
@@ -27,14 +27,18 @@ class SplitCategoryRow(Horizontal):
 
 
 class BudgetSplitsScreen(Screen[None]):
-    """Manage base budget cycle/amount, active preset categories, and % splits."""
+    """Manage base budget cycle/amount, active preset categories, and % splits (period-scoped)."""
 
     BINDINGS = [
         Binding("escape", "go_home", "Home"),
     ]
 
-    def __init__(self) -> None:
+    def __init__(self, *, period_offset: int = 0) -> None:
         super().__init__()
+        self._period_offset: int = min(0, int(period_offset))
+        self._is_current: bool = self._period_offset == 0
+        self._is_untracked: bool = False
+        self._scope_range: str = ""
         self._period_type: PeriodType = "monthly"
         self._categories: list[Category] = []
         self._base_budget_vnd: int = 0
@@ -46,7 +50,7 @@ class BudgetSplitsScreen(Screen[None]):
             with budget_panel:
                 yield Button("Weekly (Mon–Sun)", id="btn-period-weekly", classes="period-btn")
                 yield Button("Monthly", id="btn-period-monthly", classes="period-btn period-btn-active")
-                yield Input(placeholder="5m, 1.5m, 2,000,000", id="budget-amount")
+                yield Input(placeholder="0 or blank to clear (e.g. 5m)", id="budget-amount")
                 yield Static("", id="budget-preview")
                 yield Button("Save Budget", id="btn-save-budget")
 
@@ -68,12 +72,18 @@ class BudgetSplitsScreen(Screen[None]):
 
     async def on_mount(self) -> None:
         await self._load_state()
-        self._focus_active_cadence()
+        if self._is_current:
+            self._focus_active_cadence()
+        else:
+            self.query_one("#budget-amount", Input).focus()
 
     def action_go_home(self) -> None:
         self.app.action_show_home()  # type: ignore[attr-defined]
 
     def _focus_active_cadence(self) -> None:
+        if not self._is_current:
+            self.query_one("#budget-amount", Input).focus()
+            return
         btn_id = "#btn-period-weekly" if self._period_type == "weekly" else "#btn-period-monthly"
         self.query_one(btn_id, Button).focus()
 
@@ -118,15 +128,15 @@ class BudgetSplitsScreen(Screen[None]):
             return
         fid = focused.id or ""
 
-        # 1. Cadence toggle row
+        # 1. Cadence toggle row (locked on past periods)
         if fid in ("btn-period-weekly", "btn-period-monthly"):
-            if event.key == "left":
+            if event.key == "left" and self._is_current:
                 event.stop()
                 event.prevent_default()
                 self._period_type = "weekly"
                 self._sync_period_buttons()
                 self.query_one("#btn-period-weekly", Button).focus()
-            elif event.key == "right":
+            elif event.key == "right" and self._is_current:
                 event.stop()
                 event.prevent_default()
                 self._period_type = "monthly"
@@ -143,7 +153,8 @@ class BudgetSplitsScreen(Screen[None]):
             if event.key == "up":
                 event.stop()
                 event.prevent_default()
-                self._focus_active_cadence()
+                if self._is_current:
+                    self._focus_active_cadence()
             elif event.key == "down":
                 event.stop()
                 event.prevent_default()
@@ -216,21 +227,48 @@ class BudgetSplitsScreen(Screen[None]):
                     self.query_one("#budget-amount", Input).focus()
 
     async def _load_state(self) -> None:
-        cfg = service.get_budget()
-        if cfg is not None:
-            self._period_type = cfg.period_type
-            self._base_budget_vnd = cfg.base_budget_vnd
-            self.query_one("#budget-amount", Input).value = str(cfg.base_budget_vnd)
-            self.query_one("#budget-preview", Static).update(format_vnd(cfg.base_budget_vnd))
+        dash = service.get_dashboard(period_offset=self._period_offset)
+        global_cfg = service.get_budget()
+        self._period_offset = dash.period_offset
+        self._is_current = dash.is_current_period
+        self._is_untracked = dash.is_untracked
+        self._scope_range = periods.format_period_range(dash.period_start, dash.period_end)
+        self._period_type = dash.period_type or (
+            global_cfg.period_type if global_cfg is not None else "monthly"
+        )
+
+        budget_panel = self.query_one("#budget-panel", Horizontal)
+        if self._is_current:
+            budget_panel.border_title = (
+                f"Base Budget · Editing {self._scope_range} · Current & future default"
+            )
         else:
-            self._period_type = "monthly"
+            budget_panel.border_title = (
+                f"Base Budget · Editing {self._scope_range} · This period only (Switch cadence on current period)"
+            )
+
+        if self._is_untracked:
             self._base_budget_vnd = 0
             self.query_one("#budget-amount", Input).value = ""
-            self.query_one("#budget-preview", Static).update("Not set")
+            self.query_one("#budget-preview", Static).update("No data")
+        elif dash.base_budget_vnd > 0:
+            self._base_budget_vnd = dash.base_budget_vnd
+            self.query_one("#budget-amount", Input).value = str(dash.base_budget_vnd)
+            self.query_one("#budget-preview", Static).update(format_vnd(dash.base_budget_vnd))
+        else:
+            self._base_budget_vnd = 0
+            self.query_one("#budget-amount", Input).value = ""
+            self.query_one("#budget-preview", Static).update(
+                "Cleared" if dash.has_budget else "Not set"
+            )
 
         self._sync_period_buttons()
 
-        self._categories = service.list_categories(active_only=False, include_system=False)
+        self._categories = service.list_categories(
+            active_only=False,
+            include_system=False,
+            period_offset=self._period_offset,
+        )
         scroll = self.query_one("#splits-list", VerticalScroll)
         await scroll.remove_children()
 
@@ -263,6 +301,8 @@ class BudgetSplitsScreen(Screen[None]):
     def _sync_period_buttons(self) -> None:
         weekly_btn = self.query_one("#btn-period-weekly", Button)
         monthly_btn = self.query_one("#btn-period-monthly", Button)
+        weekly_btn.disabled = not self._is_current
+        monthly_btn.disabled = not self._is_current
         if self._period_type == "weekly":
             weekly_btn.add_class("period-btn-active")
             monthly_btn.remove_class("period-btn-active")
@@ -273,10 +313,9 @@ class BudgetSplitsScreen(Screen[None]):
     def _current_budget_for_preview(self) -> int:
         raw = self.query_one("#budget-amount", Input).value.strip()
         if not raw:
-            return self._base_budget_vnd
+            return 0
         try:
-            val = parse_vnd(raw)
-            return val if val > 0 else self._base_budget_vnd
+            return parse_vnd(raw)
         except ValueError:
             return self._base_budget_vnd
 
@@ -336,9 +375,13 @@ class BudgetSplitsScreen(Screen[None]):
 
     def on_button_pressed(self, event: Button.Pressed) -> None:
         if event.button.id == "btn-period-weekly":
+            if not self._is_current:
+                return
             self._period_type = "weekly"
             self._sync_period_buttons()
         elif event.button.id == "btn-period-monthly":
+            if not self._is_current:
+                return
             self._period_type = "monthly"
             self._sync_period_buttons()
         elif event.button.id == "btn-save-budget":
@@ -369,11 +412,13 @@ class BudgetSplitsScreen(Screen[None]):
             preview = self.query_one("#budget-preview", Static)
             raw = event.value.strip()
             if not raw:
-                preview.update("Not set")
+                preview.update("No data" if self._is_untracked else "Clear")
             else:
                 try:
                     val = parse_vnd(raw)
-                    preview.update(f"[#34D399]{format_vnd(val)}[/#34D399]" if val > 0 else "[#FB7185]> 0[/#FB7185]")
+                    preview.update(
+                        f"[#34D399]{format_vnd(val)}[/#34D399]" if val > 0 else "Clear"
+                    )
                 except ValueError:
                     preview.update("[#FB7185]Invalid VND[/#FB7185]")
             self._refresh_live_summary()
@@ -383,17 +428,36 @@ class BudgetSplitsScreen(Screen[None]):
     def _save_budget(self) -> None:
         raw = self.query_one("#budget-amount", Input).value.strip()
         try:
-            cfg = service.set_budget(raw, self._period_type)
+            cfg = service.set_budget(
+                raw,
+                self._period_type if self._is_current else None,
+                period_offset=self._period_offset,
+            )
         except ValueError as exc:
             self.notify(str(exc), severity="error", timeout=4)
             return
-        self._base_budget_vnd = cfg.base_budget_vnd
+        dash = service.get_dashboard(period_offset=self._period_offset)
+        self._base_budget_vnd = dash.base_budget_vnd
+        self._is_untracked = dash.is_untracked
+        if cfg.base_budget_vnd == 0:
+            self.query_one("#budget-amount", Input).value = ""
+            self.query_one("#budget-preview", Static).update(
+                "No data" if self._is_untracked else "Cleared"
+            )
         self._refresh_live_summary()
-        self.notify(
-            f"Budget saved: {format_vnd(cfg.base_budget_vnd)} / {cfg.period_type}",
-            severity="information",
-            timeout=3,
-        )
+        if cfg.base_budget_vnd == 0:
+            msg = (
+                "Budget cleared for current period"
+                if self._is_current
+                else f"Budget cleared for {self._scope_range}"
+            )
+        else:
+            msg = (
+                f"Budget saved: {format_vnd(cfg.base_budget_vnd)} / {cfg.period_type}"
+                if self._is_current
+                else f"Budget saved for {self._scope_range}: {format_vnd(cfg.base_budget_vnd)}"
+            )
+        self.notify(msg, severity="information", timeout=3)
 
     def _save_splits(self) -> None:
         desired_active: dict[str, bool] = {}
@@ -429,16 +493,30 @@ class BudgetSplitsScreen(Screen[None]):
         try:
             for cat in self._categories:
                 if desired_active[cat.slug] != cat.is_active:
-                    service.set_category_active(cat.slug, desired_active[cat.slug])
-            _, saved_pct = service.set_splits(desired_splits, replace=True)
+                    service.set_category_active(
+                        cat.slug,
+                        desired_active[cat.slug],
+                        period_offset=self._period_offset,
+                    )
+            _, saved_pct = service.set_splits(
+                desired_splits,
+                replace=True,
+                period_offset=self._period_offset,
+            )
         except ValueError as exc:
             self.notify(str(exc), severity="error", timeout=4)
             return
 
-        self._categories = service.list_categories(active_only=False, include_system=False)
-        self._refresh_live_summary()
-        self.notify(
-            f"Splits saved · Saved remainder: {saved_pct}%",
-            severity="information",
-            timeout=3,
+        self._is_untracked = False
+        self._categories = service.list_categories(
+            active_only=False,
+            include_system=False,
+            period_offset=self._period_offset,
         )
+        self._refresh_live_summary()
+        msg = (
+            f"Splits saved · Saved remainder: {saved_pct}%"
+            if self._is_current
+            else f"Splits saved for {self._scope_range} · Saved remainder: {saved_pct}%"
+        )
+        self.notify(msg, severity="information", timeout=3)

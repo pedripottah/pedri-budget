@@ -58,8 +58,10 @@ class BudgetResponse(BaseModel):
 
 
 class BudgetUpdateRequest(BaseModel):
-    amount: VndInput
-    period_type: PeriodType
+    amount: VndInput | None = None
+    period_type: PeriodType | None = None
+    offset: int | None = None
+    month: str | None = None
 
 
 class CategoriesResponse(BaseModel):
@@ -69,6 +71,8 @@ class CategoriesResponse(BaseModel):
 
 class CategoryToggleRequest(BaseModel):
     is_active: bool
+    offset: int | None = None
+    month: str | None = None
 
 
 class CategoryToggleResponse(BaseModel):
@@ -79,6 +83,8 @@ class CategoryToggleResponse(BaseModel):
 class SplitsUpdateRequest(BaseModel):
     splits: dict[str, int]
     replace: bool = False
+    offset: int | None = None
+    month: str | None = None
 
 
 class SplitsResponse(BaseModel):
@@ -157,44 +163,89 @@ def remove_transaction(tx_id: int) -> DeleteTransactionResponse:
 
 
 @router.get("/budget", response_model=BudgetResponse)
-def read_budget() -> BudgetResponse:
-    return BudgetResponse(budget=service.get_budget())
+def read_budget(offset: int = 0, month: str | None = None) -> BudgetResponse:
+    try:
+        return BudgetResponse(budget=service.get_budget(period_offset=offset, month=month))
+    except ValueError as exc:
+        _raise_http_error(exc)
 
 
 @router.put("/budget", response_model=BudgetResponse)
-def update_budget(body: BudgetUpdateRequest) -> BudgetResponse:
+def update_budget(
+    body: BudgetUpdateRequest,
+    offset: int | None = None,
+    month: str | None = None,
+) -> BudgetResponse:
+    eff_offset = offset if offset is not None else (body.offset if body.offset is not None else 0)
+    eff_month = month if month is not None else body.month
     try:
-        budget = service.set_budget(body.amount, body.period_type)
+        budget = service.set_budget(
+            body.amount,
+            body.period_type,
+            period_offset=eff_offset,
+            month=eff_month,
+        )
     except ValueError as exc:
         _raise_http_error(exc)
     return BudgetResponse(budget=budget)
 
 
 @router.get("/categories", response_model=CategoriesResponse)
-def list_all_categories() -> CategoriesResponse:
-    categories = service.list_categories(active_only=False, include_system=False)
-    _, unallocated_pct = service.get_splits()
+def list_all_categories(offset: int = 0, month: str | None = None) -> CategoriesResponse:
+    try:
+        categories = service.list_categories(
+            active_only=False,
+            include_system=False,
+            period_offset=offset,
+            month=month,
+        )
+        _, unallocated_pct = service.get_splits(period_offset=offset, month=month)
+    except ValueError as exc:
+        _raise_http_error(exc)
     return CategoriesResponse(categories=categories, unallocated_pct=unallocated_pct)
 
 
 @router.patch("/categories/{category_id}", response_model=CategoryToggleResponse)
-def toggle_category(category_id: str, body: CategoryToggleRequest) -> CategoryToggleResponse:
+def toggle_category(
+    category_id: str,
+    body: CategoryToggleRequest,
+    offset: int | None = None,
+    month: str | None = None,
+) -> CategoryToggleResponse:
+    eff_offset = offset if offset is not None else (body.offset if body.offset is not None else 0)
+    eff_month = month if month is not None else body.month
     slug = _resolve_category_ref_to_slug(category_id)
     try:
-        category = service.set_category_active(slug, body.is_active)
+        category = service.set_category_active(
+            slug,
+            body.is_active,
+            period_offset=eff_offset,
+            month=eff_month,
+        )
+        _, unallocated_pct = service.get_splits(period_offset=eff_offset, month=eff_month)
     except ValueError as exc:
         _raise_http_error(exc)
-    _, unallocated_pct = service.get_splits()
     return CategoryToggleResponse(category=category, unallocated_pct=unallocated_pct)
 
 
 @router.put("/splits", response_model=SplitsResponse)
-def update_splits(body: SplitsUpdateRequest) -> SplitsResponse:
+def update_splits(
+    body: SplitsUpdateRequest,
+    offset: int | None = None,
+    month: str | None = None,
+) -> SplitsResponse:
+    eff_offset = offset if offset is not None else (body.offset if body.offset is not None else 0)
+    eff_month = month if month is not None else body.month
     resolved = {
         _resolve_category_ref_to_slug(key): pct for key, pct in body.splits.items()
     }
     try:
-        active_cats, unallocated_pct = service.set_splits(resolved, replace=body.replace)
+        active_cats, unallocated_pct = service.set_splits(
+            resolved,
+            replace=body.replace,
+            period_offset=eff_offset,
+            month=eff_month,
+        )
     except ValueError as exc:
         _raise_http_error(exc)
     return SplitsResponse(categories=active_cats, unallocated_pct=unallocated_pct)

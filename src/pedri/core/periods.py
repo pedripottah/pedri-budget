@@ -194,6 +194,21 @@ def upsert_period_snapshot(
         )
 
 
+def delete_period_snapshot(
+    conn: sqlite3.Connection,
+    period_type: PeriodType,
+    period_start: str,
+) -> None:
+    """Delete a ``period_snapshots`` entry for ``(period_type, period_start)`` if present."""
+    conn.execute(
+        """
+        DELETE FROM period_snapshots
+        WHERE period_type = ? AND period_start = ?
+        """,
+        (period_type, period_start),
+    )
+
+
 def get_period_snapshot(
     conn: sqlite3.Connection,
     period_type: PeriodType,
@@ -295,6 +310,7 @@ def close_completed_periods(
         totals = conn.execute(
             """
             SELECT
+                COUNT(*) AS tx_count,
                 COALESCE(SUM(CASE WHEN tx_type = 'income' THEN amount_vnd ELSE 0 END), 0) AS extra_income_vnd,
                 COALESCE(SUM(CASE WHEN tx_type = 'expense' THEN amount_vnd ELSE 0 END), 0) AS expense_vnd
             FROM transactions
@@ -302,8 +318,11 @@ def close_completed_periods(
             """,
             (start_str, end_str),
         ).fetchone()
+        tx_count = int(totals["tx_count"]) if totals else 0
         extra_income_vnd = int(totals["extra_income_vnd"]) if totals else 0
         expense_vnd = int(totals["expense_vnd"]) if totals else 0
+        if period_budget_vnd == 0 and tx_count == 0:
+            continue
         saved_vnd = max(0, period_budget_vnd + extra_income_vnd - expense_vnd)
         closed_at = _utc_now_iso()
 

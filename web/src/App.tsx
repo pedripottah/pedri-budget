@@ -90,8 +90,8 @@ export default function App() {
     try {
       const [dashData, budgetRes, catsRes] = await Promise.all([
         fetchDashboard({ offset: targetOffset }),
-        fetchBudget(),
-        fetchCategories(),
+        fetchBudget({ offset: targetOffset }),
+        fetchCategories({ offset: targetOffset }),
       ]);
       if (seq !== reqSeqRef.current) return;
       setDashboard(dashData);
@@ -432,13 +432,15 @@ export default function App() {
         open={drawerOpen}
         budget={budget}
         categories={categories}
+        periodOffset={dashboard?.period_offset ?? periodOffset}
+        periodStart={dashboard?.period_start}
+        periodEnd={dashboard?.period_end}
+        activeCadence={dashboard?.period_type ?? budget?.period_type ?? null}
+        isCurrentPeriod={dashboard?.is_current_period ?? periodOffset === 0}
+        isUntracked={dashboard?.is_untracked ?? false}
         onClose={() => setDrawerOpen(false)}
         onUpdated={(msg) => {
-          if (msg === "Budget updated" && periodOffset !== 0) {
-            setPeriodOffset(0);
-          } else {
-            void refreshAll();
-          }
+          void refreshAll();
           if (msg) showToast(msg, false);
         }}
       />

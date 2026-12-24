@@ -49,10 +49,12 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return (await res.json()) as T;
 }
 
-export function fetchDashboard(params?: {
+export interface PeriodQueryParams {
   offset?: number;
   month?: string;
-}): Promise<DashboardData> {
+}
+
+function withPeriodQuery(basePath: string, params?: PeriodQueryParams): string {
   const search = new URLSearchParams();
   if (params?.month) {
     search.set("month", params.month);
@@ -60,7 +62,11 @@ export function fetchDashboard(params?: {
     search.set("offset", String(params.offset));
   }
   const qs = search.toString();
-  return request<DashboardData>(qs ? `/api/dashboard?${qs}` : "/api/dashboard");
+  return qs ? `${basePath}?${qs}` : basePath;
+}
+
+export function fetchDashboard(params?: PeriodQueryParams): Promise<DashboardData> {
+  return request<DashboardData>(withPeriodQuery("/api/dashboard", params));
 }
 
 export function createTransaction(input: {
@@ -104,44 +110,57 @@ export function undoLastTransaction(): Promise<{ undone: Transaction | null }> {
   });
 }
 
-export function fetchBudget(): Promise<BudgetResponse> {
-  return request<BudgetResponse>("/api/budget");
+export function fetchBudget(params?: PeriodQueryParams): Promise<BudgetResponse> {
+  return request<BudgetResponse>(withPeriodQuery("/api/budget", params));
 }
 
 export function saveBudget(input: {
-  amount: string | number;
-  period_type: PeriodType;
+  amount: string | number | null;
+  period_type?: PeriodType;
+  offset?: number;
+  month?: string;
 }): Promise<BudgetResponse> {
-  return request<BudgetResponse>("/api/budget", {
-    method: "PUT",
-    body: JSON.stringify(input),
-  });
+  const { offset, month, ...payload } = input;
+  return request<BudgetResponse>(
+    withPeriodQuery("/api/budget", { offset, month }),
+    {
+      method: "PUT",
+      body: JSON.stringify({ ...payload, offset, month }),
+    }
+  );
 }
 
-export function fetchCategories(): Promise<CategoriesResponse> {
-  return request<CategoriesResponse>("/api/categories");
+export function fetchCategories(
+  params?: PeriodQueryParams
+): Promise<CategoriesResponse> {
+  return request<CategoriesResponse>(withPeriodQuery("/api/categories", params));
 }
 
 export function toggleCategory(
   categoryId: number | string,
-  isActive: boolean
+  isActive: boolean,
+  params?: PeriodQueryParams
 ): Promise<{ category: Category; unallocated_pct: number }> {
   return request<{ category: Category; unallocated_pct: number }>(
-    `/api/categories/${encodeURIComponent(String(categoryId))}`,
+    withPeriodQuery(
+      `/api/categories/${encodeURIComponent(String(categoryId))}`,
+      params
+    ),
     {
       method: "PATCH",
-      body: JSON.stringify({ is_active: isActive }),
+      body: JSON.stringify({ is_active: isActive, ...params }),
     }
   );
 }
 
 export function saveSplits(
   splits: Record<string, number>,
-  replace = true
+  replace = true,
+  params?: PeriodQueryParams
 ): Promise<SplitsResponse> {
-  return request<SplitsResponse>("/api/splits", {
+  return request<SplitsResponse>(withPeriodQuery("/api/splits", params), {
     method: "PUT",
-    body: JSON.stringify({ splits, replace }),
+    body: JSON.stringify({ splits, replace, ...params }),
   });
 }
 

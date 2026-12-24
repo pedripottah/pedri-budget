@@ -355,18 +355,22 @@ class HomeScreen(Screen[None]):
             period_widget.update(f"{range_text} · press b")
 
         balance_widget = self.query_one("#hero-balance", Static)
-        balance_color = "#34D399" if dash.net_cashflow_vnd >= 0 else "#FB7185"
-        balance_label = Text()
-        if is_past:
-            balance_label.append("Closed · ", style="#7DA4BD")
-        balance_label.append(format_vnd(dash.net_cashflow_vnd), style=f"bold {balance_color}")
-        balance_widget.update(balance_label)
+        if dash.is_untracked:
+            balance_widget.update(Text("—  No data", style="#7DA4BD"))
+            self.query_one("#hero-io", Static).update(Text("0  /  0", style="#7DA4BD"))
+        else:
+            balance_color = "#34D399" if dash.net_cashflow_vnd >= 0 else "#FB7185"
+            balance_label = Text()
+            if is_past:
+                balance_label.append("Closed · ", style="#7DA4BD")
+            balance_label.append(format_vnd(dash.net_cashflow_vnd), style=f"bold {balance_color}")
+            balance_widget.update(balance_label)
 
-        io_text = Text()
-        io_text.append(f"+{format_vnd_compact(dash.total_inflow_vnd)}", style="#34D399")
-        io_text.append("  /  ", style="#7DA4BD")
-        io_text.append(f"-{format_vnd_compact(dash.total_expense_vnd)}", style="#FB7185")
-        self.query_one("#hero-io", Static).update(io_text)
+            io_text = Text()
+            io_text.append(f"+{format_vnd_compact(dash.total_inflow_vnd)}", style="#34D399")
+            io_text.append("  /  ", style="#7DA4BD")
+            io_text.append(f"-{format_vnd_compact(dash.total_expense_vnd)}", style="#FB7185")
+            self.query_one("#hero-io", Static).update(io_text)
 
         saved_icon = category_icon("saved")
         self.query_one("#saved-badge", Static).update(

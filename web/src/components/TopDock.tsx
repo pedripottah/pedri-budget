@@ -72,6 +72,7 @@ export function TopDock({
   const remaining = data ? data.remaining_budget_vnd : 0;
   const isPositive = remaining >= 0;
   const isPast = Boolean(data && !data.is_current_period);
+  const isUntracked = Boolean(data?.is_untracked);
   const canGoNext = Boolean(data?.can_go_next);
   const periodLabel = !data?.has_budget
     ? "No budget set"
@@ -81,13 +82,15 @@ export function TopDock({
   const rangeLabel = data
     ? formatPeriodRange(data.period_start, data.period_end)
     : "";
-  const heroCaption = isPast
-    ? data?.has_budget
-      ? "Period balance · Closed"
-      : "Closed · Net"
-    : data?.has_budget
-      ? "Remaining budget"
-      : "Net cashflow";
+  const heroCaption = isUntracked
+    ? "Period balance · No data"
+    : isPast
+      ? data?.has_budget
+        ? "Period balance · Closed"
+        : "Closed · Net"
+      : data?.has_budget
+        ? "Remaining budget"
+        : "Net cashflow";
   const themeMeta = THEME_LABELS[theme];
   const brandRing = BRAND_MARK_RING[theme];
 
@@ -214,10 +217,19 @@ export function TopDock({
           <div
             className="money text-2xl font-extrabold leading-none tracking-[-0.03em] sm:text-[1.9rem]"
             style={{
-              color: isPositive ? "var(--emerald)" : "var(--coral)",
+              color:
+                !data || isUntracked
+                  ? "var(--text-muted)"
+                  : isPositive
+                    ? "var(--emerald)"
+                    : "var(--coral)",
             }}
           >
-            {data ? <AnimatedVnd value={data.remaining_budget_vnd} /> : "—"}
+            {!data || isUntracked ? (
+              "—"
+            ) : (
+              <AnimatedVnd value={data.remaining_budget_vnd} />
+            )}
           </div>
         </div>
 

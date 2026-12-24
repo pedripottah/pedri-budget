@@ -391,3 +391,141 @@ def test_tui_budget_splits_arrow_navigation_and_nudges() -> None:
     assert pct_map["food-drink"] == 6
     assert pct_map["home"] == 5
     assert saved_pct == 89
+
+
+@pytest.mark.parametrize("cadence", ["monthly", "weekly"])
+def test_tui_untracked_hero_and_past_period_scoped_budget_splits(cadence: str) -> None:
+    service.set_budget("8m", cadence)  # type: ignore[arg-type]
+    service.set_splits({"food": 40, "shopping": 20}, replace=True)
+
+    async def scenario() -> None:
+        app = PedriApp()
+        async with app.run_test(size=(120, 38)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+            assert "8,000,000 ₫" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            # Step back to untouched past period (-1) -> hero shows muted '—  No data'
+            await pilot.press("left")
+            await pilot.pause()
+            hero_untracked = str(app.screen.query_one("#hero-balance", Static).content)
+            assert "No data" in hero_untracked
+            assert "8,000,000 ₫" not in hero_untracked
+
+            # Open Budget & Splits ('b') on past period -> scoped title, locked cadence, empty amount
+            await pilot.press("b")
+            await pilot.pause()
+            assert isinstance(app.screen, BudgetSplitsScreen)
+            assert "This period only" in str(app.screen.query_one("#budget-panel").border_title)
+            assert app.screen.query_one("#btn-period-weekly").disabled is True
+            assert app.screen.query_one("#btn-period-monthly").disabled is True
+            assert app.screen.query_one("#budget-amount", Input).value == ""
+
+            # Save 3.5m budget and 25% food split ONLY for this past period
+            app.screen.query_one("#budget-amount", Input).value = "3.5m"
+            await pilot.click("#btn-save-budget")
+            await pilot.pause()
+            app.screen.query_one("#pct-food-drink", Input).value = "25"
+            await pilot.click("#btn-save-splits")
+            await pilot.pause()
+
+            # Return Home ('h') -> still on period -1, now showing 3,500,000 ₫
+            await pilot.press("h")
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+            assert app.screen.period_offset == -1
+            assert "3,500,000 ₫" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            # Step further back (-2) -> still untouched 'No data'
+            await pilot.press("left")
+            await pilot.pause()
+            assert "No data" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            # Jump to current period ('0') -> original 8,000,000 ₫ & 40% food intact
+            await pilot.press("0")
+            await pilot.pause()
+            assert "8,000,000 ₫" in str(app.screen.query_one("#hero-balance", Static).content)
+
+    asyncio.run(scenario())
+
+    curr_dash = service.get_dashboard(period_offset=0)
+    assert curr_dash.base_budget_vnd == 8_000_000
+    assert {c.category.slug: c.allocation_pct for c in curr_dash.categories}["food-drink"] == 40
+
+    past_dash = service.get_dashboard(period_offset=-1)
+    assert past_dash.is_untracked is False
+    assert past_dash.base_budget_vnd == 3_500_000
+    assert {c.category.slug: c.allocation_pct for c in past_dash.categories}["food-drink"] == 25
+
+
+@pytest.mark.parametrize("cadence", ["monthly", "weekly"])
+def test_tui_clear_past_and_current_budget_with_zero_or_blank(cadence: str) -> None:
+    service.set_budget("8m", cadence)  # type: ignore[arg-type]
+    service.set_budget("3m", period_offset=-1)
+
+    async def scenario() -> None:
+        app = PedriApp()
+        async with app.run_test(size=(120, 38)) as pilot:
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+
+            # 1. Navigate to past period (-1) which has 3m, open 'b', clear with blank
+            await pilot.press("left")
+            await pilot.pause()
+            assert "3,000,000 ₫" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            await pilot.press("b")
+            await pilot.pause()
+            assert isinstance(app.screen, BudgetSplitsScreen)
+            assert app.screen.query_one("#budget-amount", Input).value == "3000000"
+
+            app.screen.query_one("#budget-amount", Input).value = ""
+            await pilot.click("#btn-save-budget")
+            await pilot.pause()
+
+            # Return Home -> past period (-1) renders '—  No data'
+            await pilot.press("h")
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+            assert app.screen.period_offset == -1
+            assert "No data" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            # Re-open 'b' on cleared past period -> input is pre-filled blank
+            await pilot.press("b")
+            await pilot.pause()
+            assert isinstance(app.screen, BudgetSplitsScreen)
+            assert app.screen.query_one("#budget-amount", Input).value == ""
+            await pilot.press("escape")
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+
+            # 2. Jump back to current period (0), clear with "0"
+            await pilot.press("0")
+            await pilot.pause()
+            assert "8,000,000 ₫" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            await pilot.press("b")
+            await pilot.pause()
+            assert isinstance(app.screen, BudgetSplitsScreen)
+            app.screen.query_one("#budget-amount", Input).value = "0"
+            await pilot.click("#btn-save-budget")
+            await pilot.pause()
+            assert app.screen.query_one("#budget-amount", Input).value == ""
+
+            # Return Home -> current period renders '—  No data'
+            await pilot.press("h")
+            await pilot.pause()
+            assert isinstance(app.screen, HomeScreen)
+            assert app.screen.period_offset == 0
+            assert "No data" in str(app.screen.query_one("#hero-balance", Static).content)
+
+            # Re-open 'b' on cleared current period -> input is pre-filled blank
+            await pilot.press("b")
+            await pilot.pause()
+            assert app.screen.query_one("#budget-amount", Input).value == ""
+
+    asyncio.run(scenario())
+
+    assert service.get_dashboard(period_offset=-1).is_untracked is True
+    assert service.get_dashboard(period_offset=0).is_untracked is True
+    assert service.get_dashboard(period_offset=0).base_budget_vnd == 0

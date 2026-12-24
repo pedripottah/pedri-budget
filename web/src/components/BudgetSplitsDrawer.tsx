@@ -1,9 +1,9 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { AnimatePresence, LayoutGroup, motion, useReducedMotion } from "motion/react";
-import { Check, PiggyBank, X } from "lucide-react";
+import { CalendarRange, Check, PiggyBank, X } from "lucide-react";
 import type { BudgetConfig, Category, PeriodType } from "../types";
 import { CategoryIcon } from "../lib/icons";
-import { formatVnd, previewParseVnd } from "../lib/vnd";
+import { formatPeriodRange, formatVnd, previewParseVnd } from "../lib/vnd";
 import { saveBudget, saveSplits, toggleCategory } from "../lib/api";
 import {
   EASE_DRAWER,
@@ -18,6 +18,12 @@ interface BudgetSplitsDrawerProps {
   open: boolean;
   budget: BudgetConfig | null;
   categories: Category[];
+  periodOffset: number;
+  periodStart?: string;
+  periodEnd?: string;
+  activeCadence?: PeriodType | null;
+  isCurrentPeriod: boolean;
+  isUntracked: boolean;
   onClose: () => void;
   onUpdated: (message?: string) => void;
 }
@@ -26,6 +32,12 @@ export function BudgetSplitsDrawer({
   open,
   budget,
   categories,
+  periodOffset,
+  periodStart,
+  periodEnd,
+  activeCadence,
+  isCurrentPeriod,
+  isUntracked,
   onClose,
   onUpdated,
 }: BudgetSplitsDrawerProps) {
@@ -49,8 +61,12 @@ export function BudgetSplitsDrawer({
   useEffect(() => {
     if (!open) return;
     setFeedback(null);
-    setAmountInput(budget ? String(budget.base_budget_vnd) : "");
-    setPeriodType(budget?.period_type ?? "monthly");
+    if (isUntracked || !budget || budget.base_budget_vnd <= 0) {
+      setAmountInput("");
+    } else {
+      setAmountInput(String(budget.base_budget_vnd));
+    }
+    setPeriodType(activeCadence ?? budget?.period_type ?? "monthly");
     const nextSplits: Record<string, number> = {};
     for (const c of categories) {
       if (c.is_active) {
@@ -58,7 +74,15 @@ export function BudgetSplitsDrawer({
       }
     }
     setDraftSplits(nextSplits);
-  }, [open, budget, categories]);
+  }, [
+    open,
+    budget,
+    categories,
+    activeCadence,
+    isCurrentPeriod,
+    isUntracked,
+    periodOffset,
+  ]);
 
   useEffect(() => {
     if (!open) return;
@@ -69,8 +93,24 @@ export function BudgetSplitsDrawer({
     return () => window.removeEventListener("keydown", handleKey);
   }, [open, onClose]);
 
-  const previewAmount = previewParseVnd(amountInput);
-  const baseForPreview = previewAmount ?? budget?.base_budget_vnd ?? 0;
+  const trimmedAmount = amountInput.trim();
+  const isClearingInput =
+    trimmedAmount === "" ||
+    /^0+(?:\.0+)?(?:\s*[kmb])?(?:\s*(?:₫|đ|vnd))?$/i.test(trimmedAmount);
+  const previewAmount = isClearingInput ? 0 : previewParseVnd(amountInput);
+  const baseForPreview =
+    previewAmount !== null
+      ? previewAmount
+      : isUntracked
+        ? 0
+        : (budget?.base_budget_vnd ?? 0);
+  const scopeRangeLabel =
+    periodStart && periodEnd
+      ? formatPeriodRange(periodStart, periodEnd)
+      : "Current period";
+  const scopeText = isCurrentPeriod
+    ? `Editing ${scopeRangeLabel} · Current & future default`
+    : `Editing ${scopeRangeLabel} · This period only`;
 
   const totalAssigned = activeCategories.reduce(
     (sum, cat) => sum + (draftSplits[cat.slug] ?? 0),
@@ -83,15 +123,33 @@ export function BudgetSplitsDrawer({
     e.preventDefault();
     setFeedback(null);
     const trimmed = amountInput.trim();
-    if (!trimmed) {
-      setFeedback({ kind: "error", text: "Enter a budget amount (e.g. 5m)." });
-      return;
-    }
+    const isClearing =
+      trimmed === "" ||
+      /^0+(?:\.0+)?(?:\s*[kmb])?(?:\s*(?:₫|đ|vnd))?$/i.test(trimmed);
+    const amountToSend: number | string = isClearing ? 0 : trimmed;
     setSavingBudget(true);
     try {
-      await saveBudget({ amount: trimmed, period_type: periodType });
-      setFeedback({ kind: "ok", text: "Budget saved." });
-      onUpdated("Budget updated");
+      const res = await saveBudget({
+        amount: amountToSend,
+        period_type: isCurrentPeriod ? periodType : undefined,
+        offset: periodOffset,
+      });
+      const cleared =
+        isClearing || !res.budget || res.budget.base_budget_vnd <= 0;
+      if (cleared) {
+        setAmountInput("");
+      }
+      setFeedback({
+        kind: "ok",
+        text: cleared
+          ? isCurrentPeriod
+            ? "Budget cleared."
+            : `Budget cleared for ${scopeRangeLabel}.`
+          : isCurrentPeriod
+            ? "Budget saved."
+            : `Budget saved for ${scopeRangeLabel}.`,
+      });
+      onUpdated(cleared ? "Budget cleared" : "Budget updated");
     } catch (err) {
       setFeedback({
         kind: "error",
@@ -106,7 +164,7 @@ export function BudgetSplitsDrawer({
     setFeedback(null);
     setTogglingSlug(cat.slug);
     try {
-      await toggleCategory(cat.id, !cat.is_active);
+      await toggleCategory(cat.id, !cat.is_active, { offset: periodOffset });
       onUpdated();
     } catch (err) {
       setFeedback({
@@ -138,8 +196,13 @@ export function BudgetSplitsDrawer({
       for (const cat of activeCategories) {
         payload[cat.slug] = draftSplits[cat.slug] ?? 0;
       }
-      await saveSplits(payload, true);
-      setFeedback({ kind: "ok", text: "Splits saved." });
+      await saveSplits(payload, true, { offset: periodOffset });
+      setFeedback({
+        kind: "ok",
+        text: isCurrentPeriod
+          ? "Splits saved."
+          : `Splits saved for ${scopeRangeLabel}.`,
+      });
       onUpdated("Splits updated");
     } catch (err) {
       setFeedback({
@@ -208,6 +271,27 @@ export function BudgetSplitsDrawer({
 
             {/* Scrollable body */}
             <div className="glass-scroll flex-1 space-y-6 overflow-y-auto px-5 py-5 sm:px-6">
+              {/* Scoped Period Indicator */}
+              <div
+                className="flex items-center gap-2 rounded-2xl px-3.5 py-2.5 text-xs font-semibold"
+                style={
+                  isCurrentPeriod
+                    ? {
+                        background: "var(--aqua-soft)",
+                        border: "1px solid var(--control-border)",
+                        color: "var(--aqua-text)",
+                      }
+                    : {
+                        background: "var(--control-bg)",
+                        border: "1px solid var(--control-border)",
+                        color: "var(--text-secondary)",
+                      }
+                }
+              >
+                <CalendarRange size={14} strokeWidth={2.2} aria-hidden="true" />
+                <span className="money">{scopeText}</span>
+              </div>
+
               {feedback && (
                 <div
                   className="rounded-xl px-3.5 py-2 text-xs font-semibold"
@@ -234,7 +318,7 @@ export function BudgetSplitsDrawer({
               <form onSubmit={handleSaveBudget} className="space-y-3">
                 <div className="flex items-center justify-between">
                   <h3 className="text-sm font-bold">Base budget</h3>
-                  {previewAmount && (
+                  {previewAmount !== null && previewAmount > 0 && (
                     <span
                       className="money text-xs font-semibold"
                       style={{ color: "var(--aqua-text)" }}
@@ -258,13 +342,16 @@ export function BudgetSplitsDrawer({
                         <button
                           key={mode}
                           type="button"
-                          onClick={() => setPeriodType(mode)}
-                          className="press-pill relative isolate rounded-full py-2 text-xs font-bold"
+                          disabled={!isCurrentPeriod}
+                          onClick={() => {
+                            if (isCurrentPeriod) setPeriodType(mode);
+                          }}
+                          className="press-pill relative isolate rounded-full py-2 text-xs font-bold disabled:cursor-not-allowed disabled:opacity-55"
                           style={{
                             color: selected
                               ? "var(--text-primary)"
                               : "var(--text-secondary)",
-                            cursor: "pointer",
+                            cursor: isCurrentPeriod ? "pointer" : "not-allowed",
                           }}
                         >
                           {selected && (
@@ -280,6 +367,14 @@ export function BudgetSplitsDrawer({
                     })}
                   </div>
                 </LayoutGroup>
+                {!isCurrentPeriod && (
+                  <p
+                    className="text-[0.72rem] font-medium"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    Switch cadence on current period
+                  </p>
+                )}
 
                 <div className="flex items-center gap-2">
                   <input
@@ -287,7 +382,7 @@ export function BudgetSplitsDrawer({
                     inputMode="text"
                     value={amountInput}
                     onChange={(e) => setAmountInput(e.target.value)}
-                    placeholder="5m"
+                    placeholder="0 or blank to clear"
                     aria-label="Base budget amount in VND"
                     className="aero-input money flex-1 px-4 py-2.5 text-base font-bold"
                   />

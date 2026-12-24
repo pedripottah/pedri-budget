@@ -148,3 +148,34 @@ def test_cli_status_past_periods_comparison_and_future_rejection() -> None:
     res_both = runner.invoke(app, ["status", "--month", prev_ym, "--prev", "1"])
     assert res_both.exit_code == 1
     assert "Error:" in res_both.output
+
+
+def test_cli_status_untracked_past_month_and_week_display_no_data() -> None:
+    # Monthly untouched past period displays '— (No data)' instead of current 9M budget
+    assert runner.invoke(app, ["budget", "set", "9m", "--period", "monthly"]).exit_code == 0
+    res_untracked_month = runner.invoke(app, ["status", "--prev", "2"])
+    assert res_untracked_month.exit_code == 0
+    assert "No data" in res_untracked_month.output
+    assert "9,000,000 ₫" not in res_untracked_month.output
+
+    # Weekly untouched past period also displays '— (No data)' instead of current 2.5M budget
+    assert runner.invoke(app, ["budget", "set", "2.5m", "--period", "weekly"]).exit_code == 0
+    res_untracked_week = runner.invoke(app, ["status", "--prev", "2"])
+    assert res_untracked_week.exit_code == 0
+    assert "No data" in res_untracked_week.output
+    assert "2,500,000 ₫" not in res_untracked_week.output
+
+
+def test_cli_budget_set_zero_clears_current_period_monthly_and_weekly() -> None:
+    for cadence in ("monthly", "weekly"):
+        assert runner.invoke(app, ["budget", "set", "6m", "--period", cadence]).exit_code == 0
+
+        res_clear = runner.invoke(app, ["budget", "set", "0"])
+        assert res_clear.exit_code == 0
+        assert "Budget cleared" in res_clear.output
+        assert cadence in res_clear.output
+
+        res_status = runner.invoke(app, ["status"])
+        assert res_status.exit_code == 0
+        assert "No data" in res_status.output
+        assert "6,000,000 ₫" not in res_status.output

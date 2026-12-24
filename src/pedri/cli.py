@@ -105,17 +105,23 @@ def _render_splits_table(show_all: bool = False) -> None:
 
 @budget_app.command("set")
 def budget_set(
-    amount: Annotated[str, typer.Argument(help="Budget amount in VND (e.g. 5m, 1.5m, 500k, 5,000,000).")],
+    amount: Annotated[str, typer.Argument(help="Budget amount in VND (e.g. 5m, 1.5m, 500k, 5,000,000; 0 to clear).")],
     period: Annotated[
-        Literal["weekly", "monthly"],
+        Optional[Literal["weekly", "monthly"]],
         typer.Option("--period", "-p", help="Budget cycle: weekly (Mon–Sun) or monthly."),
-    ] = "monthly",
+    ] = None,
 ) -> None:
-    """Set or update the base budget in VND."""
+    """Set, update, or clear (0) the base budget in VND."""
     try:
         cfg = service.set_budget(amount, period)
     except ValueError as exc:
         _fail(str(exc))
+        return
+    if cfg.base_budget_vnd == 0:
+        console.print(
+            f"[bold #10b981]Budget cleared:[/bold #10b981] {format_vnd(0)} / {cfg.period_type} "
+            f"[dim](period starting {cfg.active_from})[/dim]"
+        )
         return
     console.print(
         f"[bold #10b981]Budget set:[/bold #10b981] {format_vnd(cfg.base_budget_vnd)} / {cfg.period_type} "
@@ -284,6 +290,22 @@ def status_cmd(
         f"{summary.period_label} · {cadence_label} "
         f"({summary.period_start} → {summary.period_end}){past_tag}"
     )
+
+    if summary.is_untracked:
+        untracked_view = Table.grid(padding=(0, 3))
+        untracked_view.add_column(style="bold")
+        untracked_view.add_column(justify="right")
+        untracked_view.add_row("Base Budget", "[dim]— (No data)[/dim]")
+        untracked_view.add_row("Extra Income", "[dim]—[/dim]")
+        untracked_view.add_row("Expenses", "[dim]—[/dim]")
+        untracked_view.add_row("Period Balance", "[dim]— (No data)[/dim]")
+        untracked_view.add_row(
+            "Cumulative Saved",
+            f"[bold #10b981]{format_vnd(summary.cumulative_saved_vnd)}[/bold #10b981]",
+        )
+        console.print(Panel(untracked_view, title=f"[bold]pedri[/bold] · {header_text}", border_style="cyan"))
+        console.print("[dim]No budget or transactions recorded for this period.[/dim]")
+        return
 
     cash_color = "#10b981" if summary.net_cashflow_vnd >= 0 else "#dc2626"
     overview = Table.grid(padding=(0, 3))
